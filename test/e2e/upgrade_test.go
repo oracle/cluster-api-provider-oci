@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,6 +39,15 @@ import (
 	"sigs.k8s.io/cluster-api/util"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 )
+
+const upgradeSourceImageLabel = "upgrade-source-image"
+
+// Validate before namespace setup so a missing image cannot trigger cleanup of an existing namespace.
+var _ = BeforeEach(func() {
+	if slices.Contains(CurrentSpecReport().Labels(), upgradeSourceImageLabel) {
+		useUpgradeSourceImage()
+	}
+})
 
 var _ = Describe("Cluster Upgrade Tests", func() {
 	var (
@@ -102,8 +112,7 @@ var _ = Describe("Cluster Upgrade Tests", func() {
 		dumpSpecResourcesAndCleanup(ctx, cleanInput)
 	})
 
-	It("Upgrade of control-plane nodes and worker nodes [DailyTests]", func() {
-		useUpgradeSourceImage()
+	It("Upgrade of control-plane nodes and worker nodes [DailyTests]", Label(upgradeSourceImageLabel), func() {
 		clusterName = getClusterName(clusterNamePrefix, "upgrade")
 		clusterctl.ApplyClusterTemplateAndWait(ctx, clusterctl.ApplyClusterTemplateAndWaitInput{
 			ClusterProxy: bootstrapClusterProxy,

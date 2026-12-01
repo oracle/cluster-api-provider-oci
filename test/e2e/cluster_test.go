@@ -751,8 +751,7 @@ var _ = Describe("Workload cluster creation", func() {
 		assertMachinePoolInstancePoolID(ctx, bootstrapClusterProxy, result.MachinePools[0], specName, initialInstancePoolID)
 	})
 
-	It("Machine Pool - Upgrade [DailyTests]", func() {
-		useUpgradeSourceImage()
+	It("Machine Pool - Upgrade [DailyTests]", Label(upgradeSourceImageLabel), func() {
 		Expect(e2eConfig.Variables).To(HaveKey(capi_e2e.KubernetesVersionUpgradeFrom))
 		Expect(e2eConfig.Variables).To(HaveKey(capi_e2e.KubernetesVersionUpgradeTo))
 
