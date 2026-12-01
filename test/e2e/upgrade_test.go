@@ -182,9 +182,9 @@ var _ = Describe("Cluster Upgrade Tests", func() {
 })
 
 func useUpgradeSourceImage() {
-	if imageID := os.Getenv("OCI_UPGRADE_SOURCE_IMAGE_ID"); imageID != "" {
-		GinkgoT().Setenv("OCI_IMAGE_ID", imageID)
-	}
+	imageID := os.Getenv("OCI_UPGRADE_SOURCE_IMAGE_ID")
+	Expect(imageID).NotTo(BeEmpty(), "OCI_UPGRADE_SOURCE_IMAGE_ID must be set to a boot image matching KUBERNETES_VERSION_UPGRADE_FROM")
+	GinkgoT().Setenv("OCI_IMAGE_ID", imageID)
 }
 
 func makeOCIMachineTemplate(namespace, name string) *infrastructurev1beta1.OCIMachineTemplate {
