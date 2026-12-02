@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,6 +39,15 @@ import (
 	"sigs.k8s.io/cluster-api/util"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 )
+
+const upgradeSourceImageLabel = "upgrade-source-image"
+
+// Validate before namespace setup so a missing image cannot trigger cleanup of an existing namespace.
+var _ = BeforeEach(func() {
+	if slices.Contains(CurrentSpecReport().Labels(), upgradeSourceImageLabel) {
+		useUpgradeSourceImage()
+	}
+})
 
 var _ = Describe("Cluster Upgrade Tests", func() {
 	var (
@@ -102,7 +112,7 @@ var _ = Describe("Cluster Upgrade Tests", func() {
 		dumpSpecResourcesAndCleanup(ctx, cleanInput)
 	})
 
-	It("Upgrade of control-plane nodes and worker nodes [DailyTests]", func() {
+	It("Upgrade of control-plane nodes and worker nodes [DailyTests]", Label(upgradeSourceImageLabel), func() {
 		clusterName = getClusterName(clusterNamePrefix, "upgrade")
 		clusterctl.ApplyClusterTemplateAndWait(ctx, clusterctl.ApplyClusterTemplateAndWaitInput{
 			ClusterProxy: bootstrapClusterProxy,
@@ -179,6 +189,12 @@ var _ = Describe("Cluster Upgrade Tests", func() {
 		}
 	})
 })
+
+func useUpgradeSourceImage() {
+	imageID := os.Getenv("OCI_UPGRADE_SOURCE_IMAGE_ID")
+	Expect(imageID).NotTo(BeEmpty(), "OCI_UPGRADE_SOURCE_IMAGE_ID must be set to a boot image matching KUBERNETES_VERSION_UPGRADE_FROM")
+	GinkgoT().Setenv("OCI_IMAGE_ID", imageID)
+}
 
 func makeOCIMachineTemplate(namespace, name string) *infrastructurev1beta1.OCIMachineTemplate {
 	ociMachine := &infrastructurev1beta1.OCIMachineTemplate{

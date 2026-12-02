@@ -25,3 +25,4 @@ data:
 
   # OPTIONAL: registry used by the workflow (container overrides the parameter if this is set)
   registry: "ghcr.io/oracle"
+  oci_upgrade_source_image_id: "ocid1.image.oc1..example" # v1.35.6 boot image for upgrade tests
