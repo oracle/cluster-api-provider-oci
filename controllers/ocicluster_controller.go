@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"reflect"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -106,9 +107,60 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 
-	var clusterScope scope.ClusterScopeClient
-	var clients scope.OCIClients
-	var clientProvider *scope.ClientProvider
+	helper, err := v1beta1patch.NewHelper(ociCluster, r.Client)
+	if err != nil {
+		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
+	}
+
+	clusterReadyType := string(infrastructurev1beta2.ClusterReadyCondition)
+	previousClusterReady := v1beta2conditions.Get(ociCluster, clusterReadyType).DeepCopy()
+	// Persist conditions set during client initialization as well as during reconciliation.
+	defer func() {
+		logger.Info("Patching cluster status")
+		v1beta1conditions.SetSummary(ociCluster)
+		if !ociCluster.GetDeletionTimestamp().IsZero() {
+			v1beta2conditions.Set(ociCluster, metav1.Condition{
+				Type:   clusterv1.DeletingCondition,
+				Status: metav1.ConditionTrue,
+				Reason: clusterv1.DeletingReason,
+			})
+			v1beta2conditions.Set(ociCluster, metav1.Condition{
+				Type:    clusterv1.ReadyCondition,
+				Status:  metav1.ConditionFalse,
+				Reason:  clusterv1.DeletingReason,
+				Message: "Infrastructure is being deleted",
+			})
+		} else {
+			// Keep the last readiness when an error prevents a new readiness observation.
+			if reterr == nil || !reflect.DeepEqual(previousClusterReady, v1beta2conditions.Get(ociCluster, clusterReadyType)) {
+				if err := v1beta2conditions.SetSummaryCondition(ociCluster, ociCluster, clusterv1.ReadyCondition, v1beta2conditions.ForConditionTypes{clusterReadyType}); err != nil {
+					v1beta2conditions.Set(ociCluster, metav1.Condition{
+						Type:    clusterv1.ReadyCondition,
+						Status:  metav1.ConditionUnknown,
+						Reason:  infrastructurev1beta2.NotReconciledReason,
+						Message: err.Error(),
+					})
+				}
+			}
+			// CAPI reads the modern list as soon as it exists. Keep legacy Ready visible until we can report modern Ready.
+			if v1beta2conditions.Has(ociCluster, clusterv1.ReadyCondition) {
+				v1beta2conditions.Set(ociCluster, metav1.Condition{
+					Type:   clusterv1.DeletingCondition,
+					Status: metav1.ConditionFalse,
+					Reason: clusterv1.NotDeletingReason,
+				})
+			}
+		}
+
+		if err := helper.Patch(ctx, ociCluster, v1beta1patch.WithOwnedConditions{
+			Conditions: []clusterv1beta1.ConditionType{clusterv1beta1.ReadyCondition, infrastructurev1beta2.ClusterReadyCondition},
+		}, v1beta1patch.WithOwnedV1Beta2Conditions{
+			Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrastructurev1beta2.ClusterReadyCondition)},
+		}); err != nil && reterr == nil {
+			reterr = err
+		}
+	}()
+
 	clusterAccessor := scope.OCISelfManagedCluster{
 		OCICluster: ociCluster,
 	}
@@ -116,11 +168,7 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	helper, err := v1beta1patch.NewHelper(ociCluster, r.Client)
-	if err != nil {
-		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
-	}
-	clusterScope, err = scope.NewClusterScope(scope.ClusterScopeParams{
+	clusterScope, err := scope.NewClusterScope(scope.ClusterScopeParams{
 		Client:                    r.Client,
 		Logger:                    &logger,
 		Cluster:                   cluster,
@@ -136,57 +184,6 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		logger.Error(err, "Couldn't create cluster scope")
 		return ctrl.Result{}, err
 	}
-
-	// Always close the scope when exiting this function so we can persist any OCICluster changes.
-	defer func() {
-		logger.Info("Closing cluster scope")
-		v1beta1conditions.SetSummary(ociCluster)
-		if !ociCluster.GetDeletionTimestamp().IsZero() {
-			v1beta2conditions.Set(ociCluster, metav1.Condition{
-				Type:   clusterv1.DeletingCondition,
-				Status: metav1.ConditionTrue,
-				Reason: clusterv1.DeletingReason,
-			})
-			v1beta2conditions.Set(ociCluster, metav1.Condition{
-				Type:    clusterv1.ReadyCondition,
-				Status:  metav1.ConditionFalse,
-				Reason:  clusterv1.DeletingReason,
-				Message: "Infrastructure is being deleted",
-			})
-		} else {
-			v1beta2conditions.Set(ociCluster, metav1.Condition{
-				Type:   clusterv1.DeletingCondition,
-				Status: metav1.ConditionFalse,
-				Reason: clusterv1.NotDeletingReason,
-			})
-			if reterr != nil {
-				v1beta2conditions.Set(ociCluster, metav1.Condition{
-					Type:    clusterv1.ReadyCondition,
-					Status:  metav1.ConditionFalse,
-					Reason:  infrastructurev1beta2.ReconcileFailedReason,
-					Message: "Please check controller logs for errors",
-				})
-			} else {
-				componentConditions := []string{string(infrastructurev1beta2.ClusterReadyCondition)}
-				if err := v1beta2conditions.SetSummaryCondition(ociCluster, ociCluster, clusterv1.ReadyCondition, v1beta2conditions.ForConditionTypes(componentConditions)); err != nil {
-					v1beta2conditions.Set(ociCluster, metav1.Condition{
-						Type:    clusterv1.ReadyCondition,
-						Status:  metav1.ConditionUnknown,
-						Reason:  infrastructurev1beta2.NotReconciledReason,
-						Message: err.Error(),
-					})
-				}
-			}
-		}
-
-		if err := helper.Patch(ctx, ociCluster, v1beta1patch.WithOwnedConditions{
-			Conditions: []clusterv1beta1.ConditionType{clusterv1beta1.ReadyCondition, infrastructurev1beta2.ClusterReadyCondition},
-		}, v1beta1patch.WithOwnedV1Beta2Conditions{
-			Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrastructurev1beta2.ClusterReadyCondition)},
-		}); err != nil && reterr == nil {
-			reterr = err
-		}
-	}()
 
 	// Handle deleted clusters
 	if !ociCluster.DeletionTimestamp.IsZero() {

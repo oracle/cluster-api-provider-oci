@@ -201,6 +201,7 @@ func TestIsClusterNamespaceAllowed(t *testing.T) {
 		allowedNamespaces *infrastructurev1beta2.AllowedNamespaces
 		objects           []client.Object
 		expected          bool
+		wantError         bool
 	}{
 		{
 			name:      "nil allowednamespace, not allowed",
@@ -259,12 +260,27 @@ func TestIsClusterNamespaceAllowed(t *testing.T) {
 			}},
 			expected: true,
 		},
+		{
+			name:      "invalid label selector",
+			namespace: "test",
+			allowedNamespaces: &infrastructurev1beta2.AllowedNamespaces{
+				Selector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "key", Operator: "Invalid"}},
+				},
+			},
+			wantError: true,
+		},
 	}
 	for _, tt := range testCases {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			client := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(tt.objects...).Build()
-			result := IsClusterNamespaceAllowed(context.Background(), client, tt.allowedNamespaces, tt.namespace)
+			result, err := IsClusterNamespaceAllowed(context.Background(), client, tt.allowedNamespaces, tt.namespace)
+			if tt.wantError {
+				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
 			g.Expect(result).To(BeEquivalentTo(tt.expected))
 		})
 	}

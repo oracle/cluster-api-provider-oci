@@ -42,6 +42,7 @@ import (
 	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -153,13 +154,94 @@ func TestOCIClusterReconciler_RepeatedErrorsDoNotChangeStatus(t *testing.T) {
 		condition := v1beta2conditions.Get(stored, clusterv1.ReadyCondition)
 		g.Expect(condition).NotTo(BeNil())
 		g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
-		g.Expect(condition.Reason).To(Equal(infrastructurev1beta2.ReconcileFailedReason))
-		g.Expect(condition.Message).To(Equal("Please check controller logs for errors"))
+		g.Expect(condition.Reason).To(Equal("IssuesReported"))
+		g.Expect(condition.Message).NotTo(ContainSubstring(requestID))
+		g.Expect(v1beta2conditions.Get(stored, string(infrastructurev1beta2.ClusterReadyCondition)).Reason).To(Equal(infrastructurev1beta2.VcnReconciliationFailedReason))
 		g.Expect(v1beta1conditions.IsFalse(stored, infrastructurev1beta2.ClusterReadyCondition)).To(BeTrue())
 		if resourceVersion != "" {
 			g.Expect(stored.ResourceVersion).To(Equal(resourceVersion), "an equivalent failure must not trigger another object update")
 		}
 		resourceVersion = stored.ResourceVersion
+	}
+}
+
+func TestClusterIdentityNamespaceLookupErrorPreservesReadiness(t *testing.T) {
+	type clusterWithConditions interface {
+		client.Object
+		v1beta1conditions.Setter
+		v1beta2conditions.Setter
+	}
+	ctx := context.Background()
+	selfManaged := getOCIClusterWithOwner()
+	managed := getOCIManagedClusterWithOwner()
+	ref := &corev1.ObjectReference{Name: "identity"}
+	selfManaged.Spec.IdentityRef = ref
+	managed.Spec.IdentityRef = ref
+	selfManaged.Status.Ready = true
+	managed.Status.Ready = true
+	for _, tc := range []struct {
+		kind       string
+		object     clusterWithConditions
+		legacyOnly bool
+	}{
+		{kind: "OCICluster", object: selfManaged},
+		{kind: "OCIManagedCluster", object: managed},
+		{kind: "OCICluster", object: selfManaged.DeepCopy(), legacyOnly: true},
+		{kind: "OCIManagedCluster", object: managed.DeepCopy(), legacyOnly: true},
+	} {
+		name := tc.kind
+		if tc.legacyOnly {
+			name += "/legacy not ready"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			owner := getCluster()
+			owner.Spec.InfrastructureRef.Kind = tc.kind
+			owner.Spec.InfrastructureRef.Name = tc.object.GetName()
+			identity := &infrastructurev1beta2.OCIClusterIdentity{
+				ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: tc.object.GetNamespace()},
+				Spec: infrastructurev1beta2.OCIClusterIdentitySpec{
+					AllowedNamespaces: &infrastructurev1beta2.AllowedNamespaces{
+						Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "workload"}},
+					},
+				},
+			}
+			for _, conditionType := range []clusterv1beta1.ConditionType{infrastructurev1beta2.ClusterReadyCondition, clusterv1beta1.ReadyCondition} {
+				if tc.legacyOnly {
+					v1beta1conditions.MarkFalse(tc.object, conditionType, infrastructurev1beta2.VcnReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+					continue
+				}
+				v1beta1conditions.MarkTrue(tc.object, conditionType)
+				v1beta2conditions.Set(tc.object, metav1.Condition{Type: string(conditionType), Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason})
+			}
+			lookupErr := apierrors.NewTimeoutError("temporary error listing namespaces", 1)
+			kubeClient := fake.NewClientBuilder().WithObjects(owner, tc.object, identity).
+				WithStatusSubresource(tc.object).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
+					g.Expect(list).To(BeAssignableToTypeOf(&corev1.NamespaceList{}))
+					return lookupErr
+				},
+			}).Build()
+			recorder := record.NewFakeRecorder(10)
+			key := client.ObjectKeyFromObject(tc.object)
+			req := reconcile.Request{NamespacedName: key}
+			var err error
+			switch tc.object.(type) {
+			case *infrastructurev1beta2.OCICluster:
+				_, err = (&OCIClusterReconciler{Client: kubeClient, Recorder: recorder}).Reconcile(ctx, req)
+			case *infrastructurev1beta2.OCIManagedCluster:
+				_, err = (&OCIManagedClusterReconciler{Client: kubeClient, Recorder: recorder}).Reconcile(ctx, req)
+			}
+			g.Expect(kubeClient.Get(ctx, key, tc.object)).To(Succeed())
+			if tc.legacyOnly {
+				g.Expect(v1beta1conditions.IsFalse(tc.object, clusterv1beta1.ReadyCondition)).To(BeTrue())
+				g.Expect(tc.object.GetV1Beta2Conditions()).To(BeEmpty(), "a partial modern list hides legacy Ready from CAPI")
+			} else {
+				g.Expect(v1beta2conditions.IsTrue(tc.object, clusterv1.ReadyCondition)).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(tc.object, clusterv1beta1.ReadyCondition)).To(BeTrue())
+			}
+			g.Expect(errors.Is(err, lookupErr)).To(BeTrue(), "the original lookup error must reach the reconciler")
+		})
 	}
 }
 

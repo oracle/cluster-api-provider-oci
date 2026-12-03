@@ -409,6 +409,89 @@ func setLegacyReady(t *testing.T, object client.Object, ready bool) {
 	g.Expect(testEnvironment.Status().Patch(testContext, object, client.RawPatch(types.MergePatchType, data))).To(Succeed())
 }
 
+func TestClusterIdentityDenialPersistsConditions(t *testing.T) {
+	type clusterWithConditions interface {
+		client.Object
+		legacy.Setter
+		standard.Setter
+	}
+	g := NewWithT(t)
+	c, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	recorder := record.NewFakeRecorder(20)
+	identityRef := &corev1.ObjectReference{Name: "identity"}
+	selfManaged := &infrav1.OCICluster{
+		Spec: infrav1.OCIClusterSpec{CompartmentId: "ocid1.compartment.oc1..test", IdentityRef: identityRef},
+	}
+	managed := &infrav1.OCIManagedCluster{
+		Spec: infrav1.OCIManagedClusterSpec{CompartmentId: "ocid1.compartment.oc1..test", IdentityRef: identityRef},
+	}
+	for _, tc := range []struct {
+		name      string
+		object    clusterWithConditions
+		reconcile func(context.Context, ctrl.Request) (ctrl.Result, error)
+		ready     func() bool
+	}{
+		{"OCICluster", selfManaged, (&controllers.OCIClusterReconciler{Client: c, Recorder: recorder}).Reconcile, func() bool { return selfManaged.Status.Ready }},
+		{"OCIManagedCluster", managed, (&controllers.OCIManagedClusterReconciler{Client: c, Recorder: recorder}).Reconcile, func() bool { return managed.Status.Ready }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "identity-denial-"}}
+			g.Expect(c.Create(testContext, namespace)).To(Succeed())
+			t.Cleanup(func() { deleteAndIgnoreNotFound(t, namespace) })
+			owner := &clusterv1.Cluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: namespace.Name},
+				Spec: clusterv1.ClusterSpec{
+					InfrastructureRef: clusterv1.ContractVersionedObjectReference{APIGroup: infrav1.GroupVersion.Group, Kind: tc.name, Name: "infra"},
+				},
+			}
+			g.Expect(c.Create(testContext, owner)).To(Succeed())
+			t.Cleanup(func() { deleteAndIgnoreNotFound(t, owner) })
+			identity := &infrav1.OCIClusterIdentity{
+				ObjectMeta: metav1.ObjectMeta{Name: identityRef.Name, Namespace: namespace.Name},
+				Spec: infrav1.OCIClusterIdentitySpec{
+					Type: infrav1.UserPrincipal, AllowedNamespaces: &infrav1.AllowedNamespaces{NamespaceList: []string{namespace.Name}},
+				},
+			}
+			g.Expect(c.Create(testContext, identity)).To(Succeed())
+			t.Cleanup(func() { deleteAndIgnoreNotFound(t, identity) })
+
+			// Seed the status of an already-healthy cluster before exercising the denial.
+			tc.object.SetNamespace(namespace.Name)
+			tc.object.SetName("infra")
+			g.Expect(c.Create(testContext, tc.object)).To(Succeed())
+			t.Cleanup(func() { deleteAndIgnoreNotFound(t, tc.object) })
+			setLegacyReady(t, tc.object, true)
+			before := tc.object.DeepCopyObject().(client.Object)
+			for _, conditionType := range []clusterv1beta1.ConditionType{infrav1.ClusterReadyCondition, clusterv1beta1.ReadyCondition} {
+				legacy.MarkTrue(tc.object, conditionType)
+				standard.Set(tc.object, metav1.Condition{Type: string(conditionType), Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason})
+			}
+			g.Expect(c.Status().Patch(testContext, tc.object, client.MergeFrom(before))).To(Succeed())
+
+			identity.Spec.AllowedNamespaces = nil
+			g.Expect(c.Update(testContext, identity)).To(Succeed())
+			// Attach the owner after revoking access so the background controller cannot use live credentials.
+			before = tc.object.DeepCopyObject().(client.Object)
+			tc.object.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(owner, clusterv1.GroupVersion.WithKind("Cluster"))})
+			g.Expect(c.Patch(testContext, tc.object, client.MergeFrom(before))).To(Succeed())
+
+			key := client.ObjectKeyFromObject(tc.object)
+			_, err := tc.reconcile(testContext, ctrl.Request{NamespacedName: key})
+			g.Expect(err).To(MatchError("OCIClusterIdentity list of allowed namespaces doesn't include current cluster namespace " + namespace.Name))
+			g.Expect(c.Get(testContext, key, tc.object)).To(Succeed())
+			g.Expect(legacy.IsFalse(tc.object, infrav1.ClusterReadyCondition)).To(BeTrue())
+			g.Expect(legacy.GetReason(tc.object, infrav1.ClusterReadyCondition)).To(Equal(infrav1.NamespaceNotAllowedByIdentity))
+			g.Expect(legacy.IsFalse(tc.object, clusterv1beta1.ReadyCondition)).To(BeTrue())
+			expectModernHealth(g, tc.object, string(infrav1.ClusterReadyCondition), metav1.ConditionFalse)
+			g.Expect(standard.Get(tc.object, string(infrav1.ClusterReadyCondition)).Reason).To(Equal(infrav1.NamespaceNotAllowedByIdentity))
+			expectModernHealth(g, tc.object, clusterv1.ReadyCondition, metav1.ConditionFalse)
+			g.Expect(tc.ready()).To(BeTrue(), "the legacy readiness boolean records completed provisioning")
+		})
+	}
+}
+
 func TestExternallyManagedClustersDoNotPublishConditions(t *testing.T) {
 	g := NewWithT(t)
 	c, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})

@@ -221,20 +221,20 @@ func GetOrBuildClientFromIdentity(ctx context.Context, c client.Client, identity
 	return nil, errors.New(fmt.Sprintf("invalid oci principal format type: %s", identity.Spec.Type))
 }
 
-// IsClusterNamespaceAllowed indicates if the cluster namespace is allowed.
-func IsClusterNamespaceAllowed(ctx context.Context, k8sClient client.Client, allowedNamespaces *infrastructurev1beta2.AllowedNamespaces, namespace string) bool {
+// IsClusterNamespaceAllowed evaluates whether the identity allows the cluster namespace.
+func IsClusterNamespaceAllowed(ctx context.Context, k8sClient client.Client, allowedNamespaces *infrastructurev1beta2.AllowedNamespaces, namespace string) (bool, error) {
 	if allowedNamespaces == nil {
-		return false
+		return false, nil
 	}
 
 	// empty value matches with all namespaces
 	if reflect.DeepEqual(*allowedNamespaces, infrastructurev1beta2.AllowedNamespaces{}) {
-		return true
+		return true, nil
 	}
 
 	for _, v := range allowedNamespaces.NamespaceList {
 		if v == namespace {
-			return true
+			return true, nil
 		}
 	}
 
@@ -242,25 +242,25 @@ func IsClusterNamespaceAllowed(ctx context.Context, k8sClient client.Client, all
 	namespaces := &corev1.NamespaceList{}
 	selector, err := metav1.LabelSelectorAsSelector(allowedNamespaces.Selector)
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	// If a Selector has a nil or empty selector, it should match nothing.
 	if selector.Empty() {
-		return false
+		return false, nil
 	}
 
 	if err := k8sClient.List(ctx, namespaces, client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		return false
+		return false, err
 	}
 
 	for _, n := range namespaces.Items {
 		if n.Name == namespace {
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 // InitClientsAndRegion initializes the OCI Clients and Region based on various parameters
@@ -330,7 +330,11 @@ func CreateClientProviderFromClusterIdentity(ctx context.Context, client client.
 		return nil, err
 	}
 
-	if !IsClusterNamespaceAllowed(ctx, client, identity.Spec.AllowedNamespaces, namespace) {
+	allowed, err := IsClusterNamespaceAllowed(ctx, client, identity.Spec.AllowedNamespaces, namespace)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to check namespace %s against OCIClusterIdentity %s/%s", namespace, identity.Namespace, identity.Name)
+	}
+	if !allowed {
 		clusterAccessor.MarkConditionFalse(infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.NamespaceNotAllowedByIdentity, clusterv1beta1.ConditionSeverityError, "")
 		return nil, errors.Errorf("OCIClusterIdentity list of allowed namespaces doesn't include current cluster namespace %s", namespace)
 	}
