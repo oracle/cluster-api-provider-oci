@@ -52,9 +52,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+type controlPlaneAvailability uint8
+
+const (
+	availabilityUnconfirmed controlPlaneAvailability = iota
+	availabilityConfirmed
+	availabilityPreserved
+)
+
 // OCIManagedClusterControlPlaneReconciler reconciles a OCIManagedControlPlane object
 type OCIManagedClusterControlPlaneReconciler struct {
 	client.Client
+	apiReader      client.Reader
 	Scheme         *runtime.Scheme
 	Recorder       record.EventRecorder
 	Region         string
@@ -75,6 +84,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 	logger = logger.WithValues(scope.OCIManagedClusterKind, req.NamespacedName)
 
 	logger.Info("Inside managed control plane reconciler")
+	availability := availabilityUnconfirmed
 
 	// Fetch the OCI managed control plane
 	controlPlane := &infrastructurev1beta2.OCIManagedControlPlane{}
@@ -164,21 +174,25 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 				Status: metav1.ConditionFalse,
 				Reason: clusterv1.NotDeletingReason,
 			})
-			if reterr != nil {
+			switch {
+			case availability == availabilityPreserved,
+				controlPlane.Status.Initialized && errors.Is(reterr, scope.ErrControlPlaneAvailabilityUnverified):
+				// Keep the previous availability until the control plane and kubeconfig can be checked again.
+			case reterr != nil && availability != availabilityConfirmed:
 				v1beta2conditions.Set(controlPlane, metav1.Condition{
 					Type:    clusterv1.AvailableCondition,
 					Status:  metav1.ConditionFalse,
 					Reason:  infrastructurev1beta2.ReconcileFailedReason,
 					Message: "Please check controller logs for errors",
 				})
-			} else if !controlPlane.Status.Ready || !controlPlane.Status.Initialized {
+			case !controlPlane.Status.Ready || !controlPlane.Status.Initialized:
 				v1beta2conditions.Set(controlPlane, metav1.Condition{
 					Type:    clusterv1.AvailableCondition,
 					Status:  metav1.ConditionFalse,
 					Reason:  infrastructurev1beta2.ControlPlaneNotInitializedReason,
 					Message: "Waiting for the managed endpoint and kubeconfig",
 				})
-			} else {
+			default:
 				componentConditions := []string{string(infrastructurev1beta2.ControlPlaneReadyCondition)}
 				if err := v1beta2conditions.SetSummaryCondition(controlPlane, controlPlane, clusterv1.AvailableCondition, v1beta2conditions.ForConditionTypes(componentConditions)); err != nil {
 					v1beta2conditions.Set(controlPlane, metav1.Condition{
@@ -204,6 +218,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 
 	controlPlaneScope, err = scope.NewManagedControlPlaneScope(scope.ManagedControlPlaneScopeParams{
 		Client:                 r.Client,
+		APIReader:              r.apiReader,
 		Logger:                 &logger,
 		Cluster:                cluster,
 		OCIClusterAccessor:     clusterAccessor,
@@ -226,12 +241,12 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 	if err != nil {
 		return reconcile.Result{}, errors.Errorf("failed to create scope: %+v", err)
 	} else {
-		return r.reconcile(ctx, controlPlaneScope, controlPlane)
+		return r.reconcile(ctx, controlPlaneScope, controlPlane, &availability)
 	}
 
 }
 
-func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context, controlPlaneScope *scope.ManagedControlPlaneScope, controlPlane *infrastructurev1beta2.OCIManagedControlPlane) (ctrl.Result, error) {
+func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context, controlPlaneScope *scope.ManagedControlPlaneScope, controlPlane *infrastructurev1beta2.OCIManagedControlPlane, availability *controlPlaneAvailability) (ctrl.Result, error) {
 	// If the OCIManagedControlPlane doesn't have our finalizer, add it.
 	controllerutil.AddFinalizer(controlPlane, infrastructurev1beta2.ControlPlaneFinalizer)
 
@@ -253,6 +268,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 		})
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	case containerengine.ClusterLifecycleStateUpdating:
+		*availability = availabilityPreserved
 		controlPlaneScope.Info("Managed control plane is updating")
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeNormal, "ControlPlaneUpdating",
 			"Managed control plane is in updating state")
@@ -292,6 +308,10 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+
+		// The active control plane and its kubeconfig have been confirmed during this reconcile.
+		*availability = availabilityConfirmed
+
 		err = controlPlaneScope.ReconcileBootstrapSecret(ctx, okeControlPlane)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -303,8 +323,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 		if isUpdated {
 			return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 		}
-		err = controlPlaneScope.ReconcileAddons(ctx, okeControlPlane)
-		if err != nil {
+		if err := controlPlaneScope.ReconcileAddons(ctx, okeControlPlane); err != nil {
 			return ctrl.Result{}, err
 		}
 		return reconcile.Result{RequeueAfter: 180 * time.Second}, nil
@@ -323,6 +342,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OCIManagedClusterControlPlaneReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, options controller.Options) error {
+	r.apiReader = mgr.GetAPIReader()
 	log := ctrl.LoggerFrom(ctx)
 	ociManagedClusterMapper, err := OCIManagedClusterToOCIManagedControlPlaneMapper(r.Client, log)
 	if err != nil {

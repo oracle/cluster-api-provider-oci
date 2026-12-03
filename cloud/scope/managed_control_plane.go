@@ -56,10 +56,14 @@ const (
 	OKEInitScript = "#!/usr/bin/env bash\nbash /etc/oke/oke-install.sh \\\n  --apiserver-endpoint \"CLUSTER_ENDPOINT\" \\\n  --kubelet-ca-cert \"BASE_64_CA\""
 )
 
+// ErrControlPlaneAvailabilityUnverified identifies an error that does not establish a change in availability.
+var ErrControlPlaneAvailabilityUnverified = errors.New("control plane availability could not be verified")
+
 // ManagedControlPlaneScopeParams defines the params need to create a new ManagedControlPlaneScope
 type ManagedControlPlaneScopeParams struct {
 	Logger                 *logr.Logger
 	Client                 client.Client
+	APIReader              client.Reader
 	Cluster                *clusterv1.Cluster
 	ContainerEngineClient  containerengine.Client
 	BaseClient             baseclient.BaseClient
@@ -72,6 +76,7 @@ type ManagedControlPlaneScopeParams struct {
 type ManagedControlPlaneScope struct {
 	*logr.Logger
 	client                 client.Client
+	apiReader              client.Reader
 	Cluster                *clusterv1.Cluster
 	ContainerEngineClient  containerengine.Client
 	BaseClient             baseclient.BaseClient
@@ -99,6 +104,7 @@ func NewManagedControlPlaneScope(params ManagedControlPlaneScopeParams) (*Manage
 	return &ManagedControlPlaneScope{
 		Logger:                 params.Logger,
 		client:                 params.Client,
+		apiReader:              params.APIReader,
 		Cluster:                params.Cluster,
 		ContainerEngineClient:  params.ContainerEngineClient,
 		RegionIdentifier:       params.RegionIdentifier,
@@ -114,7 +120,7 @@ func NewManagedControlPlaneScope(params ManagedControlPlaneScopeParams) (*Manage
 func (s *ManagedControlPlaneScope) GetOrCreateControlPlane(ctx context.Context) (*oke.Cluster, error) {
 	cluster, err := s.GetOKECluster(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: looking up OKE control plane: %w", ErrControlPlaneAvailabilityUnverified, err)
 	}
 	if cluster != nil {
 		s.Logger.Info("Found an existing control plane")
@@ -516,11 +522,14 @@ func (s *ManagedControlPlaneScope) ReconcileKubeconfig(ctx context.Context, okeC
 		Namespace: s.Cluster.Namespace,
 	}
 
-	// Create the kubeconfig used by CAPI
 	configSecret, err := secret.GetFromNamespacedName(ctx, s.client, clusterRef, secret.Kubeconfig)
+	if apierrors.IsNotFound(err) && s.apiReader != nil {
+		// Confirm a cache miss before treating an existing kubeconfig as absent.
+		configSecret, err = secret.GetFromNamespacedName(ctx, s.apiReader, clusterRef, secret.Kubeconfig)
+	}
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
-			return errors.Wrap(err, "failed to get kubeconfig secret")
+			return fmt.Errorf("%w: getting kubeconfig secret: %w", ErrControlPlaneAvailabilityUnverified, err)
 		}
 
 		if createErr := s.createCAPIKubeconfigSecret(
@@ -528,6 +537,9 @@ func (s *ManagedControlPlaneScope) ReconcileKubeconfig(ctx context.Context, okeC
 			okeCluster,
 			clusterRef,
 		); createErr != nil {
+			if apierrors.IsAlreadyExists(createErr) {
+				return fmt.Errorf("%w: creating kubeconfig secret: %w", ErrControlPlaneAvailabilityUnverified, createErr)
+			}
 			return fmt.Errorf("creating kubeconfig secret: %w", createErr)
 		}
 	} else if updateErr := s.updateCAPIKubeconfigSecret(ctx, configSecret, okeCluster); updateErr != nil {
@@ -624,32 +636,30 @@ func (s *ManagedControlPlaneScope) updateCAPIKubeconfigSecret(ctx context.Contex
 		return errors.Wrap(err, "failed to convert kubeconfig Secret into a clientcmdapi.Config")
 	}
 
-	token, err := s.BaseClient.GenerateToken(ctx, *okeCluster.Id)
-	if err != nil {
-		return fmt.Errorf("generating presigned token: %w", err)
-	}
-
-	if err != nil {
-		return fmt.Errorf("generating presigned token: %w", err)
-	}
-
 	userName := getKubeConfigUserName(*okeCluster.Name, false)
-	if authInfo := config.AuthInfos[userName]; authInfo != nil {
-		authInfo.Token = token
-	} else {
+	authInfo := config.AuthInfos[userName]
+	if authInfo == nil {
 		return fmt.Errorf("user %s not found in config", userName)
 	}
 
+	token, err := s.BaseClient.GenerateToken(ctx, *okeCluster.Id)
+	if err != nil {
+		return fmt.Errorf("%w: generating presigned token: %w", ErrControlPlaneAvailabilityUnverified, err)
+	}
+	authInfo.Token = token
+
 	out, err := clientcmd.Write(*config)
 	if err != nil {
-		return errors.Wrap(err, "failed to serialize config to yaml")
+		return fmt.Errorf("%w: serializing kubeconfig: %w", ErrControlPlaneAvailabilityUnverified, err)
 	}
 
 	configSecret.Data[secret.KubeconfigDataName] = out
 
-	err = s.client.Update(ctx, configSecret)
-	if err != nil {
-		return fmt.Errorf("updating kubeconfig secret: %w", err)
+	if err := s.client.Update(ctx, configSecret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", ErrControlPlaneAvailabilityUnverified, err)
 	}
 
 	return nil
