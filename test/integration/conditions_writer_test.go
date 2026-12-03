@@ -45,6 +45,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func expectModernHealth(g Gomega, object interface {
@@ -279,6 +280,89 @@ func TestPoolMemberProducerRetriesWithStaleCache(t *testing.T) {
 	g.Expect(members.Items[0].Status.Ready).To(BeTrue())
 	expectModernHealth(g, &members.Items[0], clusterv1.ReadyCondition, metav1.ConditionTrue)
 	expectModernHealth(g, &members.Items[0], concurrentCondition, metav1.ConditionTrue)
+}
+
+func TestPoolMemberProducerPreservesDeletionConditions(t *testing.T) {
+	g := NewWithT(t)
+	liveClient, err := client.NewWithWatch(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "member-deleting-"}}
+	g.Expect(liveClient.Create(testContext, namespace)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, namespace) })
+
+	const holdFinalizer = "test.infrastructure.cluster.x-k8s.io/hold"
+	member := &expinfrav1.OCIMachinePoolMachine{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "member", Namespace: namespace.Name,
+			Labels:     map[string]string{clusterv1.ClusterNameLabel: "cluster", clusterv1.MachinePoolNameLabel: "workers"},
+			Finalizers: []string{holdFinalizer, expinfrav1.MachinePoolMachineFinalizer},
+		},
+		Spec: expinfrav1.OCIMachinePoolMachineSpec{
+			OCID: ptr.To("ocid1.instance.oc1..deleting"), ProviderID: ptr.To("oci://deleting"), InstanceName: ptr.To("deleting"),
+		},
+	}
+	g.Expect(liveClient.Create(testContext, member)).To(Succeed())
+	key := client.ObjectKeyFromObject(member)
+	t.Cleanup(func() {
+		stored := &expinfrav1.OCIMachinePoolMachine{}
+		if err := liveClient.Get(testContext, key, stored); apierrors.IsNotFound(err) {
+			return
+		} else {
+			g.Expect(err).NotTo(HaveOccurred())
+		}
+		before := stored.DeepCopy()
+		controllerutil.RemoveFinalizer(stored, holdFinalizer)
+		g.Expect(client.IgnoreNotFound(liveClient.Patch(testContext, stored, client.MergeFrom(before)))).To(Succeed())
+		deleteAndIgnoreNotFound(t, stored)
+	})
+	setLegacyReady(t, member, true)
+
+	deletionStarted := false
+	producerSawConflict := false
+	producerWroteReady := false
+	producerClient := interceptor.NewClient(liveClient, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if subResource == "status" && !deletionStarted {
+				// The producer has read the member already. Let its own controller finish setting deletion status.
+				deletionStarted = true
+				g.Expect(c.Delete(ctx, member)).To(Succeed())
+				g.Eventually(func(g Gomega) {
+					stored := &expinfrav1.OCIMachinePoolMachine{}
+					g.Expect(c.Get(ctx, key, stored)).To(Succeed())
+					g.Expect(stored.GetFinalizers()).To(ConsistOf(holdFinalizer))
+					expectModernHealth(g, stored, clusterv1.DeletingCondition, metav1.ConditionTrue)
+					expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionFalse)
+				}).WithTimeout(10 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
+			}
+			err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			producerSawConflict = producerSawConflict || apierrors.IsConflict(err)
+			if err == nil && standard.IsTrue(obj.(*expinfrav1.OCIMachinePoolMachine), clusterv1.ReadyCondition) {
+				// Check the saved patch response before the member controller can correct another write.
+				producerWroteReady = true
+			}
+			return err
+		},
+	})
+	logger := klogr.New()
+	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, cloudutil.MachineParams{
+		Client: producerClient, APIReader: liveClient,
+		Cluster:     &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}},
+		MachinePool: &clusterv1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "workers"}},
+		Namespace:   namespace.Name,
+		Logger:      &logger,
+		SpecInfraMachines: []expinfrav1.OCIMachinePoolMachine{{
+			Spec: member.Spec, Status: expinfrav1.OCIMachinePoolMachineStatus{Ready: true},
+		}},
+	})).To(Succeed())
+	g.Expect(deletionStarted).To(BeTrue())
+	g.Expect(producerSawConflict).To(BeTrue(), "the producer's version should be stale after deletion starts")
+	g.Expect(producerWroteReady).To(BeFalse(), "the producer must never publish Ready=True after deletion starts")
+	stored := &expinfrav1.OCIMachinePoolMachine{}
+	g.Expect(liveClient.Get(testContext, key, stored)).To(Succeed())
+	g.Expect(stored.Status.Ready).To(BeTrue())
+	expectModernHealth(g, stored, clusterv1.DeletingCondition, metav1.ConditionTrue)
+	expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionFalse)
+	g.Expect(standard.Get(stored, clusterv1.ReadyCondition).Reason).To(Equal(clusterv1.DeletingReason))
 }
 
 func TestPoolMemberPauseResumeWatch(t *testing.T) {

@@ -45,7 +45,6 @@ import (
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/annotations"
 	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
-	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/labels/format"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -372,23 +371,7 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 			listedLive = true
 		}
 		if actualMachine := membersByOCID[ocid]; actualMachine != nil {
-			if !actualMachine.DeletionTimestamp.IsZero() || annotations.HasPaused(actualMachine) {
-				continue
-			}
-			if listedLive {
-				if err := patchMemberReadiness(ctx, params.Client, params.APIReader, actualMachine, specMachine.Status.Ready); err != nil {
-					return err
-				}
-				continue
-			}
-			helper, err := v1beta1patch.NewHelper(actualMachine, params.Client)
-			if err != nil {
-				return err
-			}
-			setMemberReadiness(actualMachine, specMachine.Status.Ready)
-			if err := helper.Patch(ctx, actualMachine, v1beta1patch.WithOwnedV1Beta2Conditions{
-				Conditions: []string{clusterv1.ReadyCondition},
-			}); err != nil {
+			if err := patchMemberReadiness(ctx, params.Client, params.APIReader, actualMachine, specMachine.Status.Ready); err != nil {
 				return err
 			}
 			continue
@@ -457,7 +440,7 @@ func setMemberReadiness(member *infrav2exp.OCIMachinePoolMachine, ready bool) {
 	v1beta2conditions.Set(member, metav1.Condition{Type: clusterv1.ReadyCondition, Status: status, Reason: reason})
 }
 
-// patchMemberReadiness writes from a live snapshot without reading the cache again.
+// patchMemberReadiness writes only to the object version whose lifecycle it checked.
 func patchMemberReadiness(ctx context.Context, c client.Client, apiReader client.Reader, member *infrav2exp.OCIMachinePoolMachine, ready bool) error {
 	patch := func(current *infrav2exp.OCIMachinePoolMachine) error {
 		if !current.DeletionTimestamp.IsZero() || annotations.HasPaused(current) {
@@ -476,7 +459,7 @@ func patchMemberReadiness(ctx context.Context, c client.Client, apiReader client
 	if apiReader == nil {
 		apiReader = c
 	}
-	// The member controller can publish its own conditions before this first status write.
+	// A concurrent write can change the member's lifecycle or its other conditions.
 	key := client.ObjectKeyFromObject(member)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &infrav2exp.OCIMachinePoolMachine{}
