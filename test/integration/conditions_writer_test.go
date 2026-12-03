@@ -22,14 +22,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
 	infrav1 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	cloudutil "github.com/oracle/cluster-api-provider-oci/cloud/util"
 	"github.com/oracle/cluster-api-provider-oci/controllers"
+	expv1beta1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta1"
 	expinfrav1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	expcontrollers "github.com/oracle/cluster-api-provider-oci/exp/controllers"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -117,6 +121,66 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 		expectModernHealth(g, stored, "Ready", metav1.ConditionTrue)
 		g.Expect(standard.Get(stored, "Ready").ObservedGeneration).To(Equal(object.Generation))
 	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+}
+
+func TestMachinePoolPersistsTerminalFailureConditionWithinMessageLimit(t *testing.T) {
+	const maxMessageLength = 32768
+	const overflowMessage = "See status.failureReason and status.failureMessage for terminal failure details."
+	const reason = "CreateError"
+	atLimit := strings.Repeat("é", maxMessageLength-len(reason)-len(": "))
+	fourByteAtLimit := strings.Repeat("🧪", maxMessageLength)
+	for _, tc := range []struct {
+		name        string
+		reason      *string
+		message     string
+		wantMessage string
+	}{
+		{name: "short failure", reason: ptr.To(reason), message: "pool creation failed", wantMessage: reason + ": pool creation failed"},
+		{name: "combined message at the character limit", reason: ptr.To(reason), message: atLimit, wantMessage: reason + ": " + atLimit},
+		{name: "four-byte characters at the limit", message: fourByteAtLimit, wantMessage: fourByteAtLimit},
+		{name: "oversized failure message", message: strings.Repeat("x", maxMessageLength+1), wantMessage: overflowMessage},
+		{name: "individually valid fields exceed limit together", reason: ptr.To(reason), message: atLimit + "é", wantMessage: overflowMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			fixture := createInstancePoolFixture(t, false, 1)
+			c, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+			g.Expect(err).NotTo(HaveOccurred())
+			key := client.ObjectKeyFromObject(fixture.ociMachinePool)
+			stored := &expinfrav1.OCIMachinePool{}
+			g.Expect(c.Get(testContext, key, stored)).To(Succeed())
+			before := stored.DeepCopy()
+			stored.Status.FailureReason = tc.reason
+			stored.Status.FailureMessage = ptr.To(tc.message)
+			g.Expect(c.Status().Patch(testContext, stored, client.MergeFrom(before))).To(Succeed())
+
+			unpauseCluster(t, fixture.cluster)
+			reconciler := &expcontrollers.OCIMachinePoolReconciler{
+				Client: c, ClientProvider: integrationClientProvider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10),
+			}
+			_, err = reconciler.Reconcile(testContext, ctrl.Request{NamespacedName: key})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(c.Get(testContext, key, stored)).To(Succeed())
+			expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionFalse)
+			condition := standard.Get(stored, clusterv1.ReadyCondition)
+			g.Expect(condition.Reason).To(Equal(infrav1.ReconcileFailedReason))
+			g.Expect(condition.Message).To(Equal(tc.wantMessage))
+			g.Expect(stored.Status.FailureReason).To(Equal(tc.reason))
+			g.Expect(stored.Status.FailureMessage).To(Equal(ptr.To(tc.message)))
+
+			legacyPool := &expv1beta1.OCIMachinePool{}
+			g.Expect(c.Get(testContext, key, legacyPool)).To(Succeed())
+			expectModernHealth(g, legacyPool, clusterv1.ReadyCondition, metav1.ConditionFalse)
+			g.Expect(standard.Get(legacyPool, clusterv1.ReadyCondition).Message).To(Equal(tc.wantMessage))
+			g.Expect(legacyPool.Status.FailureMessage).To(Equal(ptr.To(tc.message)))
+			g.Expect(legacyPool.Status.FailureReason).To(Equal(tc.reason))
+
+			legacyPools := &expv1beta1.OCIMachinePoolList{}
+			g.Expect(c.List(testContext, legacyPools, client.InNamespace(key.Namespace))).To(Succeed())
+			g.Expect(legacyPools.Items).To(HaveLen(1))
+			g.Expect(legacyPools.Items[0].UID).To(Equal(stored.UID))
+		})
+	}
 }
 
 func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {

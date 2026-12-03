@@ -21,6 +21,7 @@ import (
 	"fmt"
 	strings "strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
@@ -208,11 +209,16 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				if ociMachinePool.Status.FailureMessage != nil {
 					messages = append(messages, *ociMachinePool.Status.FailureMessage)
 				}
+				message := strings.Join(messages, ": ")
+				const maxConditionMessageLength = 32768 // metav1.Condition.Message schema limit.
+				if utf8.RuneCountInString(message) > maxConditionMessageLength {
+					message = "See status.failureReason and status.failureMessage for terminal failure details."
+				}
 				v1beta2conditions.Set(ociMachinePool, metav1.Condition{
 					Type:    clusterv1.ReadyCondition,
 					Status:  metav1.ConditionFalse,
 					Reason:  infrastructurev1beta2.ReconcileFailedReason,
-					Message: strings.Join(messages, ": "),
+					Message: message,
 				})
 			} else {
 				componentConditions := []string{string(infrav2exp.LaunchTemplateReadyCondition), string(infrav2exp.InstancePoolReadyCondition), infrav2exp.MachinePoolMachinesReadyCondition}

@@ -46,8 +46,10 @@ func (r *OCIMachinePoolMachine) ConvertFrom(srcRaw conversion.Hub) error {
 		return err
 	}
 
-	// Preserve Hub data on down-conversion.
-	if err := utilconversion.MarshalData(src, r); err != nil {
+	// The spoke already carries the bridge conditions in status.
+	snapshot := *src
+	snapshot.Status.V1Beta2 = nil
+	if err := utilconversion.MarshalData(&snapshot, r); err != nil {
 		return err
 	}
 

@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/cluster-api/util/conditions"
+	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -172,6 +173,13 @@ func TestConditionsBridgeAPI(t *testing.T) {
 					standardConditions[i].LastTransitionTime = metav1.NewTime(standardConditions[i].LastTransitionTime.UTC())
 				}
 				g.Expect(standardConditions).To(ContainElements(modern[0], other))
+				if version == "v1beta1" {
+					var snapshot map[string]interface{}
+					g.Expect(json.Unmarshal([]byte(stored.GetAnnotations()[utilconversion.DataAnnotation]), &snapshot)).To(Succeed())
+					_, found, err := unstructured.NestedFieldNoCopy(snapshot, "status", "v1beta2")
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(found).To(BeFalse(), "the typed status already carries both modern conditions")
+				}
 			}
 		})
 	}

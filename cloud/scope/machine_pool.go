@@ -708,7 +708,7 @@ func (m *MachinePoolScope) createInstanceConfiguration(
 			Type:    string(infrav2exp.LaunchTemplateReadyCondition),
 			Status:  metav1.ConditionFalse,
 			Reason:  infrav2exp.LaunchTemplateCreateFailedReason,
-			Message: fmt.Sprintf("%s", err.Error()),
+			Message: "Please check controller logs for errors",
 		})
 		m.Info("failed to create instance configuration")
 		return err
@@ -765,7 +765,7 @@ func (m *MachinePoolScope) getLaunchInstanceDetails(instanceConfigurationSpec in
 			Type:    string(infrav2exp.LaunchTemplateReadyCondition),
 			Status:  metav1.ConditionFalse,
 			Reason:  infrav2exp.LaunchTemplateCreateFailedReason,
-			Message: fmt.Sprintf("%s", err.Error()),
+			Message: "Please check controller logs for errors",
 		})
 		m.Info("failed to create instance configuration due to shape config")
 		return nil, err
