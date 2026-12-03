@@ -120,54 +120,36 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 		Name:      cluster.Spec.InfrastructureRef.Name,
 	}
 
-	if err := r.Client.Get(ctx, ociClusterName, ociManagedCluster); err != nil {
+	infrastructureErr := r.Client.Get(ctx, ociClusterName, ociManagedCluster)
+	if infrastructureErr != nil {
 		logger.Info("Cluster is not available yet")
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeWarning, "ClusterNotAvailable", "Cluster is not available yet")
-		return ctrl.Result{}, nil
+		if !apierrors.IsNotFound(infrastructureErr) {
+			return ctrl.Result{}, nil
+		}
 	}
 
-	if !ociManagedCluster.Status.Ready {
-		logger.Info("Cluster infrastructure is not ready")
-		r.Recorder.Eventf(controlPlane, corev1.EventTypeWarning, "ClusterInfrastructureNotReady", "Cluster infrastructure is not ready")
-		return ctrl.Result{}, nil
-	}
-
-	// Return early if the object or Cluster is paused.
-	if annotations.IsPaused(cluster, ociManagedCluster) {
+	// Honor the infrastructure object's pause annotation when it exists.
+	if infrastructureErr == nil && annotations.IsPaused(cluster, ociManagedCluster) {
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeNormal, "ClusterPaused", "Cluster is paused")
 		logger.Info("OCIManagedCluster or linked Cluster is marked as paused. Won't reconcile")
 		return ctrl.Result{}, nil
 	}
 
-	clusterAccessor := scope.OCIManagedCluster{
-		OCIManagedCluster: ociManagedCluster,
-	}
-	clientProvider, clusterRegion, clients, err := cloudutil.InitClientsAndRegion(ctx, r.Client, r.Region, clusterAccessor, r.ClientProvider)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	helper, err := v1beta1patch.NewHelper(controlPlane, r.Client)
-	if err != nil {
-		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
-	}
-
-	// Always close the scope when exiting this function so we can persist any OCIManagedCluster changes.
+	// Report a deletion request even when a cleanup prerequisite fails.
+	var helper *v1beta1patch.Helper
 	defer func() {
+		if helper == nil {
+			if err := r.patchControlPlaneDeletionStatus(ctx, controlPlane); err != nil && reterr == nil {
+				reterr = err
+			}
+			return
+		}
+
 		logger.Info("Closing control plane scope")
 		v1beta1conditions.SetSummary(controlPlane)
 		if !controlPlane.GetDeletionTimestamp().IsZero() {
-			v1beta2conditions.Set(controlPlane, metav1.Condition{
-				Type:   clusterv1.DeletingCondition,
-				Status: metav1.ConditionTrue,
-				Reason: clusterv1.DeletingReason,
-			})
-			v1beta2conditions.Set(controlPlane, metav1.Condition{
-				Type:    clusterv1.AvailableCondition,
-				Status:  metav1.ConditionFalse,
-				Reason:  clusterv1.DeletingReason,
-				Message: "Infrastructure is being deleted",
-			})
+			setControlPlaneDeletingConditions(controlPlane)
 		} else {
 			v1beta2conditions.Set(controlPlane, metav1.Condition{
 				Type:   clusterv1.DeletingCondition,
@@ -214,6 +196,28 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 		}
 	}()
 
+	if infrastructureErr != nil {
+		return ctrl.Result{}, nil
+	}
+	if !ociManagedCluster.Status.Ready {
+		logger.Info("Cluster infrastructure is not ready")
+		r.Recorder.Eventf(controlPlane, corev1.EventTypeWarning, "ClusterInfrastructureNotReady", "Cluster infrastructure is not ready")
+		return ctrl.Result{}, nil
+	}
+
+	clusterAccessor := scope.OCIManagedCluster{
+		OCIManagedCluster: ociManagedCluster,
+	}
+	clientProvider, clusterRegion, clients, err := cloudutil.InitClientsAndRegion(ctx, r.Client, r.Region, clusterAccessor, r.ClientProvider)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	helper, err = v1beta1patch.NewHelper(controlPlane, r.Client)
+	if err != nil {
+		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
+	}
+
 	var controlPlaneScope *scope.ManagedControlPlaneScope
 
 	controlPlaneScope, err = scope.NewManagedControlPlaneScope(scope.ManagedControlPlaneScopeParams{
@@ -244,6 +248,35 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 		return r.reconcile(ctx, controlPlaneScope, controlPlane, &availability)
 	}
 
+}
+
+// patchControlPlaneDeletionStatus reports a deletion request without an initialized OCI client.
+func (r *OCIManagedClusterControlPlaneReconciler) patchControlPlaneDeletionStatus(ctx context.Context, controlPlane *infrastructurev1beta2.OCIManagedControlPlane) error {
+	if controlPlane.GetDeletionTimestamp().IsZero() {
+		return nil
+	}
+	helper, err := v1beta1patch.NewHelper(controlPlane, r.Client)
+	if err != nil {
+		return errors.Wrap(err, "failed to init patch helper")
+	}
+	setControlPlaneDeletingConditions(controlPlane)
+	return helper.Patch(ctx, controlPlane, v1beta1patch.WithOwnedV1Beta2Conditions{
+		Conditions: []string{clusterv1.DeletingCondition, clusterv1.AvailableCondition},
+	})
+}
+
+func setControlPlaneDeletingConditions(controlPlane *infrastructurev1beta2.OCIManagedControlPlane) {
+	v1beta2conditions.Set(controlPlane, metav1.Condition{
+		Type:   clusterv1.DeletingCondition,
+		Status: metav1.ConditionTrue,
+		Reason: clusterv1.DeletingReason,
+	})
+	v1beta2conditions.Set(controlPlane, metav1.Condition{
+		Type:    clusterv1.AvailableCondition,
+		Status:  metav1.ConditionFalse,
+		Reason:  clusterv1.DeletingReason,
+		Message: "Infrastructure is being deleted",
+	})
 }
 
 func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context, controlPlaneScope *scope.ManagedControlPlaneScope, controlPlane *infrastructurev1beta2.OCIManagedControlPlane, availability *controlPlaneAvailability) (ctrl.Result, error) {

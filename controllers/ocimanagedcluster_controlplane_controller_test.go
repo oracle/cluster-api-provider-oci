@@ -346,6 +346,98 @@ func TestControlPlaneReconciliation(t *testing.T) {
 	}
 }
 
+func TestControlPlanePublishesDeletionWhenInfrastructureBlocksCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		infrastructureExists   bool
+		pauseCluster           bool
+		pauseControlPlane      bool
+		pauseInfrastructure    bool
+		identityDenied         bool
+		skipDelete             bool
+		wantDeletionConditions bool
+	}{
+		{name: "missing infrastructure", wantDeletionConditions: true},
+		{name: "unready infrastructure", infrastructureExists: true, wantDeletionConditions: true},
+		{name: "infrastructure identity access revoked", infrastructureExists: true, identityDenied: true, wantDeletionConditions: true},
+		{name: "identity access revoked without deletion", infrastructureExists: true, identityDenied: true, skipDelete: true},
+		{name: "paused Cluster", pauseCluster: true},
+		{name: "paused control plane", pauseControlPlane: true},
+		{name: "paused unready infrastructure", infrastructureExists: true, pauseInfrastructure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			cluster := getCluster()
+			cluster.Spec.InfrastructureRef.Kind = "OCIManagedCluster"
+			if tc.pauseCluster {
+				cluster.Spec.Paused = common.Bool(true)
+			}
+			controlPlane := getOCIManagedControlPlane()
+			controlPlane.Finalizers = []string{infrastructurev1beta2.ControlPlaneFinalizer}
+			if tc.pauseControlPlane {
+				controlPlane.Annotations = map[string]string{clusterv1.PausedAnnotation: ""}
+			}
+			controlPlane.Status.Ready = true
+			controlPlane.Status.Initialized = true
+			v1beta1conditions.MarkTrue(controlPlane, clusterv1beta1.ReadyCondition)
+			v1beta2conditions.Set(controlPlane, metav1.Condition{
+				Type: clusterv1.AvailableCondition, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason,
+			})
+			v1beta2conditions.Set(controlPlane, metav1.Condition{
+				Type: clusterv1.DeletingCondition, Status: metav1.ConditionFalse, Reason: clusterv1.NotDeletingReason,
+			})
+			objects := []client.Object{cluster, controlPlane}
+			if tc.infrastructureExists {
+				infra := &infrastructurev1beta2.OCIManagedCluster{
+					ObjectMeta: metav1.ObjectMeta{Name: cluster.Spec.InfrastructureRef.Name, Namespace: cluster.Namespace},
+				}
+				if tc.pauseInfrastructure {
+					infra.Annotations = map[string]string{clusterv1.PausedAnnotation: ""}
+				}
+				if tc.identityDenied {
+					// Provisioning history survives revoking the identity's namespace grant.
+					infra.Status.Ready = true
+					identity := &infrastructurev1beta2.OCIClusterIdentity{
+						ObjectMeta: metav1.ObjectMeta{Name: "denied", Namespace: cluster.Namespace},
+					}
+					infra.Spec.IdentityRef = &corev1.ObjectReference{Name: identity.Name}
+					objects = append(objects, identity)
+				}
+				objects = append(objects, infra)
+			}
+			kubeClient := fake.NewClientBuilder().WithObjects(objects...).WithStatusSubresource(controlPlane).Build()
+			if !tc.skipDelete {
+				g.Expect(kubeClient.Delete(ctx, controlPlane)).To(Succeed())
+			}
+			reconciler := &OCIManagedClusterControlPlaneReconciler{Client: kubeClient, Recorder: record.NewFakeRecorder(10)}
+			key := client.ObjectKeyFromObject(controlPlane)
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			if tc.identityDenied {
+				g.Expect(err).To(MatchError("OCIClusterIdentity list of allowed namespaces doesn't include current cluster namespace " + cluster.Namespace))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+
+			stored := &infrastructurev1beta2.OCIManagedControlPlane{}
+			g.Expect(kubeClient.Get(ctx, key, stored)).To(Succeed())
+			g.Expect(stored.DeletionTimestamp.IsZero()).To(Equal(tc.skipDelete))
+			g.Expect(stored.Finalizers).To(ConsistOf(infrastructurev1beta2.ControlPlaneFinalizer))
+			g.Expect(stored.Status.Ready).To(BeTrue())
+			g.Expect(stored.Status.Initialized).To(BeTrue())
+			g.Expect(v1beta1conditions.IsTrue(stored, clusterv1beta1.ReadyCondition)).To(BeTrue())
+			if tc.wantDeletionConditions {
+				g.Expect(v1beta2conditions.IsTrue(stored, clusterv1.DeletingCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsFalse(stored, clusterv1.AvailableCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.Get(stored, clusterv1.AvailableCondition).Reason).To(Equal(clusterv1.DeletingReason))
+			} else {
+				g.Expect(v1beta2conditions.IsFalse(stored, clusterv1.DeletingCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsTrue(stored, clusterv1.AvailableCondition)).To(BeTrue())
+			}
+		})
+	}
+}
+
 func TestControlPlaneReconciliationFunction(t *testing.T) {
 	var (
 		r                      OCIManagedClusterControlPlaneReconciler
