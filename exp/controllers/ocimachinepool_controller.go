@@ -60,6 +60,7 @@ import (
 // OCIMachinePoolReconciler reconciles a OCIMachinePool object
 type OCIMachinePoolReconciler struct {
 	client.Client
+	apiReader      client.Reader
 	Scheme         *runtime.Scheme
 	Recorder       record.EventRecorder
 	ClientProvider *scope.ClientProvider
@@ -241,6 +242,7 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OCIMachinePoolReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, options controller.Options) error {
+	r.apiReader = mgr.GetAPIReader()
 	logger := log.FromContext(ctx)
 	clusterToObjectFunc, err := util.ClusterToTypedObjectsMapper(r.Client, &expV1Beta1.OCIMachinePoolList{}, mgr.GetScheme())
 	if err != nil {
@@ -598,6 +600,7 @@ func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err er
 		Namespace:            machinePoolScope.OCIMachinePool.Namespace,
 		SpecInfraMachines:    specInfraMachines,
 		Client:               r.Client,
+		APIReader:            r.apiReader,
 		Logger:               machinePoolScope.Logger,
 		InfraMachinePoolKind: machinePoolScope.OCIMachinePool.Kind,
 		InfraMachinePoolUID:  machinePoolScope.OCIMachinePool.UID,

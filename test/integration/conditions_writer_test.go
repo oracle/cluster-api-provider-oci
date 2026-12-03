@@ -19,7 +19,9 @@ limitations under the License.
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -42,6 +44,7 @@ import (
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func expectModernHealth(g Gomega, object interface {
@@ -195,6 +198,87 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 	params.SpecInfraMachines = nil
 	g.Expect(cloudutil.DeleteOrphanedMachinePoolMachines(testContext, params)).To(Succeed())
 	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
+}
+
+func TestPoolMemberProducerRetriesWithStaleCache(t *testing.T) {
+	g := NewWithT(t)
+	liveClient, err := client.NewWithWatch(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "member-stale-cache-"}}
+	g.Expect(liveClient.Create(testContext, namespace)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, namespace) })
+	pool := &expinfrav1.OCIMachinePool{ObjectMeta: metav1.ObjectMeta{Name: "parent", Namespace: namespace.Name}}
+	g.Expect(liveClient.Create(testContext, pool)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, pool) })
+
+	statusWriteError := errors.New("temporary failure writing member status")
+	const concurrentCondition = "OtherControllerReady"
+	statusWrites := 0
+	cachedClient := interceptor.NewClient(liveClient, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if members, ok := list.(*expinfrav1.OCIMachinePoolMachineList); ok {
+				members.Items = nil
+				return nil
+			}
+			return c.List(ctx, list, opts...)
+		},
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*expinfrav1.OCIMachinePoolMachine); ok {
+				return apierrors.NewNotFound(expinfrav1.GroupVersion.WithResource("ocimachinepoolmachines").GroupResource(), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if subResource == "status" {
+				statusWrites++
+				switch statusWrites {
+				case 1:
+					return statusWriteError
+				case 2:
+					// Change the resource version between the producer's live read and its patch.
+					latest := &expinfrav1.OCIMachinePoolMachine{}
+					if err := c.Get(ctx, client.ObjectKeyFromObject(obj), latest); err != nil {
+						return err
+					}
+					before := latest.DeepCopy()
+					standard.Set(latest, metav1.Condition{Type: concurrentCondition, Status: metav1.ConditionTrue, Reason: "Ready"})
+					if err := c.Status().Patch(ctx, latest, client.MergeFrom(before)); err != nil {
+						return err
+					}
+				}
+			}
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	logger := klogr.New()
+	ocid := "ocid1.instance.oc1..stale-cache"
+	params := cloudutil.MachineParams{
+		Client: cachedClient, APIReader: liveClient, Cluster: &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}},
+		MachinePool:      &clusterv1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "workers"}},
+		InfraMachinePool: pool, InfraMachinePoolName: pool.Name, InfraMachinePoolKind: "OCIMachinePool",
+		InfraMachinePoolUID: pool.UID, Namespace: namespace.Name, Logger: &logger,
+		SpecInfraMachines: []expinfrav1.OCIMachinePoolMachine{{
+			Spec:   expinfrav1.OCIMachinePoolMachineSpec{OCID: &ocid, ProviderID: ptr.To("oci://stale-cache"), InstanceName: ptr.To("stale-cache")},
+			Status: expinfrav1.OCIMachinePoolMachineStatus{Ready: true},
+		}},
+	}
+	// Reach the status write despite the stale Get, then retry with both Get and List still stale.
+	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(MatchError(statusWriteError))
+	members := &expinfrav1.OCIMachinePoolMachineList{}
+	g.Expect(liveClient.List(testContext, members, client.InNamespace(namespace.Name))).To(Succeed())
+	g.Expect(members.Items).To(HaveLen(1))
+	member := members.Items[0].DeepCopy()
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, member) })
+	g.Expect(member.Status.Ready).To(BeFalse())
+
+	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(Succeed())
+	g.Expect(liveClient.List(testContext, members, client.InNamespace(namespace.Name))).To(Succeed())
+	g.Expect(members.Items).To(HaveLen(1))
+	g.Expect(members.Items[0].UID).To(Equal(member.UID))
+	g.Expect(members.Items[0].Spec.OCID).To(Equal(&ocid))
+	g.Expect(members.Items[0].Status.Ready).To(BeTrue())
+	expectModernHealth(g, &members.Items[0], clusterv1.ReadyCondition, metav1.ConditionTrue)
+	expectModernHealth(g, &members.Items[0], concurrentCondition, metav1.ConditionTrue)
 }
 
 func TestPoolMemberPauseResumeWatch(t *testing.T) {

@@ -39,6 +39,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util"
@@ -353,36 +354,39 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 		return err
 	}
 
-	instanceNameToMachinePoolMachine := make(map[string]infrav2exp.OCIMachinePoolMachine)
-	for _, machine := range machineList.Items {
-		if machine.Spec.OCID != nil {
-			instanceNameToMachinePoolMachine[*machine.Spec.OCID] = machine
-		}
-	}
+	membersByOCID := machinePoolMembersByOCID(machineList)
+	listedLive := false
 
 	for _, specMachine := range params.SpecInfraMachines {
 		if specMachine.Spec.OCID == nil {
 			continue
 		}
-		if actualMachine, exists := instanceNameToMachinePoolMachine[*specMachine.Spec.OCID]; exists {
-			if !actualMachine.DeletionTimestamp.IsZero() || annotations.HasPaused(&actualMachine) {
-				continue
-			}
-			helper, err := v1beta1patch.NewHelper(&actualMachine, params.Client)
+		ocid := *specMachine.Spec.OCID
+		if membersByOCID[ocid] == nil && !listedLive && params.APIReader != nil {
+			// A prior create can already be committed while the cache still misses the member.
+			liveMachines, err := getMachinepoolMachines(ctx, params.APIReader, params.MachinePool, params.Cluster, params.Namespace)
 			if err != nil {
 				return err
 			}
-			actualMachine.Status.Ready = actualMachine.Status.Ready || specMachine.Status.Ready
-			memberStatus, memberReason := metav1.ConditionFalse, clusterv1.NotReadyReason
-			if specMachine.Status.Ready {
-				memberStatus, memberReason = metav1.ConditionTrue, clusterv1.ReadyReason
+			membersByOCID = machinePoolMembersByOCID(liveMachines)
+			listedLive = true
+		}
+		if actualMachine := membersByOCID[ocid]; actualMachine != nil {
+			if !actualMachine.DeletionTimestamp.IsZero() || annotations.HasPaused(actualMachine) {
+				continue
 			}
-			v1beta2conditions.Set(&actualMachine, metav1.Condition{
-				Type:   clusterv1.ReadyCondition,
-				Status: memberStatus,
-				Reason: memberReason,
-			})
-			if err := helper.Patch(ctx, &actualMachine, v1beta1patch.WithOwnedV1Beta2Conditions{
+			if listedLive {
+				if err := patchMemberReadiness(ctx, params.Client, params.APIReader, actualMachine, specMachine.Status.Ready); err != nil {
+					return err
+				}
+				continue
+			}
+			helper, err := v1beta1patch.NewHelper(actualMachine, params.Client)
+			if err != nil {
+				return err
+			}
+			setMemberReadiness(actualMachine, specMachine.Status.Ready)
+			if err := helper.Patch(ctx, actualMachine, v1beta1patch.WithOwnedV1Beta2Conditions{
 				Conditions: []string{clusterv1.ReadyCondition},
 			}); err != nil {
 				return err
@@ -423,32 +427,74 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 		if err := params.Client.Create(ctx, infraMachine); err != nil {
 			return errors.Wrap(err, "failed to create machine")
 		}
-		// The API server strips status from Create when /status is enabled.
-		helper, err := v1beta1patch.NewHelper(infraMachine, params.Client)
-		if err != nil {
-			return err
-		}
-		infraMachine.Status.Ready = infraMachine.Status.Ready || specMachine.Status.Ready
-		memberStatus, memberReason := metav1.ConditionFalse, clusterv1.NotReadyReason
-		if specMachine.Status.Ready {
-			memberStatus, memberReason = metav1.ConditionTrue, clusterv1.ReadyReason
-		}
-		v1beta2conditions.Set(infraMachine, metav1.Condition{
-			Type:   clusterv1.ReadyCondition,
-			Status: memberStatus,
-			Reason: memberReason,
-		})
-		if err := helper.Patch(ctx, infraMachine, v1beta1patch.WithOwnedV1Beta2Conditions{
-			Conditions: []string{clusterv1.ReadyCondition},
-		}); err != nil {
+		// Create strips status but returns the saved object and its resource version.
+		if err := patchMemberReadiness(ctx, params.Client, params.APIReader, infraMachine, specMachine.Status.Ready); err != nil {
 			return errors.Wrap(err, "failed to set machine status")
 		}
+		membersByOCID[ocid] = infraMachine
 	}
 
 	return nil
 }
 
-func getMachinepoolMachines(ctx context.Context, c client.Client, machinePool *clusterv1.MachinePool, cluster *clusterv1.Cluster, namespace string) (*infrav2exp.OCIMachinePoolMachineList, error) {
+func machinePoolMembersByOCID(list *infrav2exp.OCIMachinePoolMachineList) map[string]*infrav2exp.OCIMachinePoolMachine {
+	members := make(map[string]*infrav2exp.OCIMachinePoolMachine, len(list.Items))
+	for i := range list.Items {
+		member := &list.Items[i]
+		if member.Spec.OCID != nil {
+			members[*member.Spec.OCID] = member
+		}
+	}
+	return members
+}
+
+func setMemberReadiness(member *infrav2exp.OCIMachinePoolMachine, ready bool) {
+	member.Status.Ready = member.Status.Ready || ready
+	status, reason := metav1.ConditionFalse, clusterv1.NotReadyReason
+	if ready {
+		status, reason = metav1.ConditionTrue, clusterv1.ReadyReason
+	}
+	v1beta2conditions.Set(member, metav1.Condition{Type: clusterv1.ReadyCondition, Status: status, Reason: reason})
+}
+
+// patchMemberReadiness writes from a live snapshot without reading the cache again.
+func patchMemberReadiness(ctx context.Context, c client.Client, apiReader client.Reader, member *infrav2exp.OCIMachinePoolMachine, ready bool) error {
+	patch := func(current *infrav2exp.OCIMachinePoolMachine) error {
+		if !current.DeletionTimestamp.IsZero() || annotations.HasPaused(current) {
+			return nil
+		}
+		before := current.DeepCopy()
+		setMemberReadiness(current, ready)
+		if reflect.DeepEqual(before.Status, current.Status) {
+			return nil
+		}
+		return c.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	}
+	if err := patch(member); !apierrors.IsConflict(err) {
+		return err
+	}
+	if apiReader == nil {
+		apiReader = c
+	}
+	// The member controller can publish its own conditions before this first status write.
+	key := client.ObjectKeyFromObject(member)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &infrav2exp.OCIMachinePoolMachine{}
+		if err := apiReader.Get(ctx, key, latest); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if latest.UID != member.UID {
+			return nil
+		}
+		if err := patch(latest); err != nil {
+			return err
+		}
+		*member = *latest
+		return nil
+	})
+}
+
+func getMachinepoolMachines(ctx context.Context, c client.Reader, machinePool *clusterv1.MachinePool, cluster *clusterv1.Cluster, namespace string) (*infrav2exp.OCIMachinePoolMachineList, error) {
 	machineList := &infrav2exp.OCIMachinePoolMachineList{}
 	labels := map[string]string{
 		clusterv1.ClusterNameLabel:     cluster.Name,
@@ -547,6 +593,7 @@ func getRegionInfoFromInstanceMetadataServiceProd() ([]byte, error) {
 type MachineParams struct {
 	InfraMachinePool     client.Object
 	Client               client.Client                      // the kubernetes client
+	APIReader            client.Reader                      // uncached reader for confirming missing members, optional with an uncached Client
 	MachinePool          *clusterv1.MachinePool             // the corresponding machinepool
 	Cluster              *clusterv1.Cluster                 // the corresponding cluster
 	InfraMachinePoolName string                             // the name of the infra machinepool corresponding(can be managed/self managed/virtual)
