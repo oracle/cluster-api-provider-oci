@@ -33,10 +33,13 @@ import (
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
 type OCIMachinePoolMachineReconciler struct {
@@ -123,7 +126,19 @@ func (r *OCIMachinePoolMachineReconciler) SetupWithManager(ctx context.Context, 
 		WithOptions(options).
 		For(&infrav2exp.OCIMachinePoolMachine{}).
 		WithEventFilter(predicates.ResourceNotPaused(mgr.GetScheme(), ctrl.LoggerFrom(ctx))).
-		Watches(&clusterv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(clusterToObjectFunc)).
+		Watches(
+			&clusterv1.Cluster{},
+			handler.EnqueueRequestsFromMapFunc(clusterToObjectFunc),
+			builder.WithPredicates(predicate.Funcs{
+				// Only unpause updates need to wake every member. Use both pause signals
+				// so clearing the last one wakes members even when the other cleared first.
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					oldCluster := e.ObjectOld.(*clusterv1.Cluster)
+					newCluster := e.ObjectNew.(*clusterv1.Cluster)
+					return annotations.IsPaused(oldCluster, oldCluster) && !annotations.IsPaused(newCluster, newCluster)
+				},
+			}),
+		).
 		Complete(r)
 
 	if err != nil {

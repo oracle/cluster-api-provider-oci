@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -436,6 +437,9 @@ func TestPoolMemberPauseResumeWatch(t *testing.T) {
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "member-pause-"}}
 	g.Expect(c.Create(testContext, namespace)).To(Succeed())
 	t.Cleanup(func() { deleteAndIgnoreNotFound(t, namespace) })
+	var listCalls atomic.Int64
+	poolMemberWatchLists.Store(namespace.Name, &listCalls)
+	t.Cleanup(func() { poolMemberWatchLists.Delete(namespace.Name) })
 	cluster := &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: namespace.Name}, Spec: clusterv1.ClusterSpec{Paused: ptr.To(true)}}
 	g.Expect(c.Create(testContext, cluster)).To(Succeed())
 	t.Cleanup(func() { deleteAndIgnoreNotFound(t, cluster) })
@@ -457,8 +461,21 @@ func TestPoolMemberPauseResumeWatch(t *testing.T) {
 		return c.Get(testContext, key, stored) == nil && len(stored.Finalizers) == 1
 	}).WithTimeout(time.Second).WithPolling(50 * time.Millisecond).Should(BeTrue())
 	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+	beforeStatusUpdate := listCalls.Load()
+	cluster.Status.Initialization.InfrastructureProvisioned = ptr.To(true)
+	g.Expect(c.Status().Update(testContext, cluster)).To(Succeed())
+	g.Eventually(func(g Gomega) {
+		cached := &clusterv1.Cluster{}
+		g.Expect(testEnvironment.Get(testContext, client.ObjectKeyFromObject(cluster), cached)).To(Succeed())
+		g.Expect(ptr.Deref(cached.Status.Initialization.InfrastructureProvisioned, false)).To(BeTrue())
+	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+	g.Consistently(listCalls.Load).WithTimeout(500*time.Millisecond).WithPolling(25*time.Millisecond).
+		Should(Equal(beforeStatusUpdate), "Cluster status updates should not list pool members")
+
 	cluster.Spec.Paused = ptr.To(false)
 	g.Expect(c.Update(testContext, cluster)).To(Succeed())
+	g.Eventually(listCalls.Load).WithTimeout(10*time.Second).WithPolling(50*time.Millisecond).
+		Should(BeNumerically(">", beforeStatusUpdate), "Cluster unpause should list pool members")
 	g.Eventually(func() bool {
 		return apierrors.IsNotFound(c.Get(testContext, key, &expinfrav1.OCIMachinePoolMachine{}))
 	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(BeTrue())
