@@ -39,12 +39,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/annotations"
 	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
+	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/labels/format"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -345,6 +348,36 @@ func CreateClientProviderFromClusterIdentity(ctx context.Context, client client.
 	return clientProvider, nil
 }
 
+// SetDeletingReadyConditions reports deletion of an infrastructure machine or pool.
+func SetDeletingReadyConditions(object v1beta2conditions.Setter) {
+	v1beta2conditions.Set(object, metav1.Condition{
+		Type:   clusterv1.DeletingCondition,
+		Status: metav1.ConditionTrue,
+		Reason: clusterv1.DeletingReason,
+	})
+	v1beta2conditions.Set(object, metav1.Condition{
+		Type:    clusterv1.ReadyCondition,
+		Status:  metav1.ConditionFalse,
+		Reason:  clusterv1.DeletingReason,
+		Message: "Infrastructure is being deleted",
+	})
+}
+
+// PatchDeletingReadyConditions records deletion without an initialized OCI scope.
+func PatchDeletingReadyConditions(ctx context.Context, c client.Client, object interface {
+	client.Object
+	v1beta2conditions.Setter
+}) error {
+	helper, err := v1beta1patch.NewHelper(object, c)
+	if err != nil {
+		return err
+	}
+	SetDeletingReadyConditions(object)
+	return helper.Patch(ctx, object, v1beta1patch.WithOwnedV1Beta2Conditions{
+		Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition},
+	})
+}
+
 // CreateMachinePoolMachinesIfNotExists creates the machine pool machines if not exists. This method lists the existing
 // machines in the clusters and does a diff, and creates any missing machines based on the spec provided.
 func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachineParams) error {
@@ -375,7 +408,7 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 			listedLive = true
 		}
 		if actualMachine := membersByOCID[ocid]; actualMachine != nil {
-			if err := patchMemberReadiness(ctx, params.Client, params.APIReader, actualMachine, specMachine.Status.Ready); err != nil {
+			if _, err := patchMemberReadiness(ctx, params.Client, params.APIReader, actualMachine, specMachine.Status.Ready); err != nil {
 				return err
 			}
 			continue
@@ -415,7 +448,7 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 			return errors.Wrap(err, "failed to create machine")
 		}
 		// Create strips status but returns the saved object and its resource version.
-		if err := patchMemberReadiness(ctx, params.Client, params.APIReader, infraMachine, specMachine.Status.Ready); err != nil {
+		if _, err := patchMemberReadiness(ctx, params.Client, params.APIReader, infraMachine, specMachine.Status.Ready); err != nil {
 			return errors.Wrap(err, "failed to set machine status")
 		}
 		membersByOCID[ocid] = infraMachine
@@ -444,41 +477,50 @@ func setMemberReadiness(member *infrav2exp.OCIMachinePoolMachine, ready bool) {
 	v1beta2conditions.Set(member, metav1.Condition{Type: clusterv1.ReadyCondition, Status: status, Reason: reason})
 }
 
-// patchMemberReadiness writes only to the object version whose lifecycle it checked.
-func patchMemberReadiness(ctx context.Context, c client.Client, apiReader client.Reader, member *infrav2exp.OCIMachinePoolMachine, ready bool) error {
-	patch := func(current *infrav2exp.OCIMachinePoolMachine) error {
-		if !current.DeletionTimestamp.IsZero() || annotations.HasPaused(current) {
-			return nil
-		}
-		before := current.DeepCopy()
-		setMemberReadiness(current, ready)
-		if reflect.DeepEqual(before.Status, current.Status) {
-			return nil
-		}
-		return c.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+func patchMemberReadinessAtVersion(ctx context.Context, c client.Client, current *infrav2exp.OCIMachinePoolMachine, ready bool) error {
+	if !current.DeletionTimestamp.IsZero() || annotations.HasPaused(current) {
+		return nil
 	}
-	if err := patch(member); !apierrors.IsConflict(err) {
-		return err
+	before := current.DeepCopy()
+	setMemberReadiness(current, ready)
+	if reflect.DeepEqual(before.Status, current.Status) {
+		return nil
+	}
+	return c.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
+
+func samePoolMemberIdentity(member, latest *infrav2exp.OCIMachinePoolMachine) bool {
+	return latest.UID == member.UID &&
+		ptr.Equal(latest.Spec.OCID, member.Spec.OCID) &&
+		latest.Labels[clusterv1.ClusterNameLabel] == member.Labels[clusterv1.ClusterNameLabel] &&
+		latest.Labels[clusterv1.MachinePoolNameLabel] == member.Labels[clusterv1.MachinePoolNameLabel]
+}
+
+// patchMemberReadiness reports whether member still matches the observation.
+// If it reloads the member, it replaces member with the verified record.
+func patchMemberReadiness(ctx context.Context, c client.Client, apiReader client.Reader, member *infrav2exp.OCIMachinePoolMachine, ready bool) (bool, error) {
+	if err := patchMemberReadinessAtVersion(ctx, c, member, ready); !apierrors.IsConflict(err) {
+		return !apierrors.IsNotFound(err), err
 	}
 	if apiReader == nil {
 		apiReader = c
 	}
-	// A concurrent write can change the member's lifecycle or its other conditions.
 	key := client.ObjectKeyFromObject(member)
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	var current bool
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &infrav2exp.OCIMachinePoolMachine{}
 		if err := apiReader.Get(ctx, key, latest); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if latest.UID != member.UID {
+		if !samePoolMemberIdentity(member, latest) {
 			return nil
 		}
-		if err := patch(latest); err != nil {
-			return err
-		}
 		*member = *latest
-		return nil
+		err := patchMemberReadinessAtVersion(ctx, c, member, ready)
+		current = !apierrors.IsConflict(err) && !apierrors.IsNotFound(err)
+		return err
 	})
+	return current, err
 }
 
 func getMachinepoolMachines(ctx context.Context, c client.Reader, machinePool *clusterv1.MachinePool, cluster *clusterv1.Cluster, namespace string) (*infrav2exp.OCIMachinePoolMachineList, error) {
@@ -513,6 +555,11 @@ func DeleteOrphanedMachinePoolMachines(ctx context.Context, params MachineParams
 		}
 	}
 
+	unavailableMembers := sets.New(params.UnavailableMemberOCIDs...)
+	apiReader := params.APIReader
+	if apiReader == nil {
+		apiReader = params.Client
+	}
 	for i := range machineList.Items {
 		machinePoolMachine := &machineList.Items[i]
 		// lookup if the machinepool machine is not in the spec, if not delete the underlying machine
@@ -520,6 +567,31 @@ func DeleteOrphanedMachinePoolMachines(ctx context.Context, params MachineParams
 			continue
 		}
 		if _, ok := instanceSpecSet[*machinePoolMachine.Spec.OCID]; !ok {
+			if unavailableMembers.Has(*machinePoolMachine.Spec.OCID) {
+				// Verify the member before reporting an OCI observation or acting on its owner.
+				latest := &infrav2exp.OCIMachinePoolMachine{}
+				if err := apiReader.Get(ctx, client.ObjectKeyFromObject(machinePoolMachine), latest); err != nil {
+					if apierrors.IsNotFound(err) {
+						continue
+					}
+					return errors.Wrapf(err, "failed to read unavailable pool member %s/%s", machinePoolMachine.Namespace, machinePoolMachine.Name)
+				}
+				if !samePoolMemberIdentity(machinePoolMachine, latest) {
+					continue
+				}
+
+				current, err := patchMemberReadiness(ctx, params.Client, apiReader, latest, false)
+				if !current {
+					if client.IgnoreNotFound(err) != nil {
+						return errors.Wrapf(err, "failed to verify unavailable pool member %s/%s", machinePoolMachine.Namespace, machinePoolMachine.Name)
+					}
+					continue
+				}
+				if err != nil {
+					params.Logger.Error(err, "Failed to update readiness of unavailable pool member", "machine", latest.Name)
+				}
+				machinePoolMachine = latest
+			}
 			machine, err := util.GetOwnerMachine(ctx, params.Client, machinePoolMachine.ObjectMeta)
 			if err != nil {
 				if apierrors.IsNotFound(err) {
@@ -578,17 +650,18 @@ func getRegionInfoFromInstanceMetadataServiceProd() ([]byte, error) {
 // MachineParams specifies the params required to create or delete machinepool machines.
 // Infra machine pool specifed below refers to OCIManagedMachinePool/OCIMachinePool/OCIVirtualMachinePool
 type MachineParams struct {
-	InfraMachinePool     client.Object
-	Client               client.Client                      // the kubernetes client
-	APIReader            client.Reader                      // uncached reader for confirming missing members, optional with an uncached Client
-	MachinePool          *clusterv1.MachinePool             // the corresponding machinepool
-	Cluster              *clusterv1.Cluster                 // the corresponding cluster
-	InfraMachinePoolName string                             // the name of the infra machinepool corresponding(can be managed/self managed/virtual)
-	InfraMachinePoolKind string                             // the kind of infra machinepool(can be managed/self managed/virtual)
-	InfraMachinePoolUID  types.UID                          // the UID of the infra machinepool
-	Namespace            string                             // the namespace in which machinepool machine has to be created
-	SpecInfraMachines    []infrav2exp.OCIMachinePoolMachine // the spec of actual machines in the pool
-	Logger               *logr.Logger                       // the logger which has to be used
+	InfraMachinePool       client.Object
+	Client                 client.Client                      // the kubernetes client
+	APIReader              client.Reader                      // uncached reader for confirming missing members, optional with an uncached Client
+	MachinePool            *clusterv1.MachinePool             // the corresponding machinepool
+	Cluster                *clusterv1.Cluster                 // the corresponding cluster
+	InfraMachinePoolName   string                             // the name of the infra machinepool corresponding(can be managed/self managed/virtual)
+	InfraMachinePoolKind   string                             // the kind of infra machinepool(can be managed/self managed/virtual)
+	InfraMachinePoolUID    types.UID                          // the UID of the infra machinepool
+	Namespace              string                             // the namespace in which machinepool machine has to be created
+	SpecInfraMachines      []infrav2exp.OCIMachinePoolMachine // the spec of actual machines in the pool
+	UnavailableMemberOCIDs []string                           // members excluded from the desired list because OCI reports them as failed or terminated
+	Logger                 *logr.Logger                       // the logger which has to be used
 }
 
 func machinePoolProducerPaused(params MachineParams) bool {

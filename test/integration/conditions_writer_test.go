@@ -48,6 +48,7 @@ import (
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -659,4 +660,260 @@ func TestPausedMachineEventsAreFilteredBeforeOwnerLookup(t *testing.T) {
 	delete(machine.Annotations, clusterv1.PausedAnnotation)
 	g.Expect(c.Patch(testContext, machine, client.MergeFrom(before))).To(Succeed())
 	g.Eventually(hasOwnerLookupEvent).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(BeTrue())
+}
+
+func TestDeletingInfrastructureReportsStatusWhenOCIAccessIsDenied(t *testing.T) {
+	type infrastructureObject interface {
+		client.Object
+		standard.Setter
+	}
+	const namespace = "identity-deletion"
+	cluster := &clusterv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: namespace},
+		Spec: clusterv1.ClusterSpec{InfrastructureRef: clusterv1.ContractVersionedObjectReference{
+			APIGroup: infrav1.GroupVersion.Group, Kind: "OCIManagedCluster", Name: "infra",
+		}},
+	}
+	infra := &infrav1.OCIManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "infra", Namespace: namespace},
+		Spec:       infrav1.OCIManagedClusterSpec{IdentityRef: &corev1.ObjectReference{Name: "identity"}},
+	}
+	identity := &infrav1.OCIClusterIdentity{ObjectMeta: metav1.ObjectMeta{Name: "identity", Namespace: namespace}}
+	machine := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "machine", Namespace: namespace}}
+	pool := &clusterv1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: namespace}}
+
+	for _, tc := range []struct {
+		name      string
+		object    infrastructureObject
+		owner     *metav1.OwnerReference
+		finalizer string
+		reconcile func(client.Client, record.EventRecorder) func(context.Context, ctrl.Request) (ctrl.Result, error)
+	}{
+		{
+			name: "OCIMachine", object: &infrav1.OCIMachine{Status: infrav1.OCIMachineStatus{Ready: true}},
+			owner: metav1.NewControllerRef(machine, clusterv1.GroupVersion.WithKind("Machine")), finalizer: infrav1.MachineFinalizer,
+			reconcile: func(c client.Client, recorder record.EventRecorder) func(context.Context, ctrl.Request) (ctrl.Result, error) {
+				return (&controllers.OCIMachineReconciler{Client: c, Recorder: recorder}).Reconcile
+			},
+		},
+		{
+			name: "OCIMachinePool", object: &expinfrav1.OCIMachinePool{Status: expinfrav1.OCIMachinePoolStatus{Ready: true}},
+			owner: metav1.NewControllerRef(pool, clusterv1.GroupVersion.WithKind("MachinePool")), finalizer: expinfrav1.MachinePoolFinalizer,
+			reconcile: func(c client.Client, recorder record.EventRecorder) func(context.Context, ctrl.Request) (ctrl.Result, error) {
+				return (&expcontrollers.OCIMachinePoolReconciler{Client: c, Recorder: recorder}).Reconcile
+			},
+		},
+		{
+			name: "OCIManagedMachinePool", object: &expinfrav1.OCIManagedMachinePool{Status: expinfrav1.OCIManagedMachinePoolStatus{Ready: true}},
+			owner: metav1.NewControllerRef(pool, clusterv1.GroupVersion.WithKind("MachinePool")), finalizer: expinfrav1.ManagedMachinePoolFinalizer,
+			reconcile: func(c client.Client, recorder record.EventRecorder) func(context.Context, ctrl.Request) (ctrl.Result, error) {
+				return (&expcontrollers.OCIManagedMachinePoolReconciler{Client: c, Recorder: recorder}).Reconcile
+			},
+		},
+		{
+			name: "OCIVirtualMachinePool", object: &expinfrav1.OCIVirtualMachinePool{Status: expinfrav1.OCIVirtualMachinePoolStatus{Ready: true}},
+			owner: metav1.NewControllerRef(pool, clusterv1.GroupVersion.WithKind("MachinePool")), finalizer: expinfrav1.VirtualMachinePoolFinalizer,
+			reconcile: func(c client.Client, recorder record.EventRecorder) func(context.Context, ctrl.Request) (ctrl.Result, error) {
+				return (&expcontrollers.OCIVirtualMachinePoolReconciler{Client: c, Recorder: recorder}).Reconcile
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			tc.object.SetName("deleting")
+			tc.object.SetNamespace(namespace)
+			tc.object.SetLabels(map[string]string{clusterv1.ClusterNameLabel: cluster.Name})
+			tc.object.SetOwnerReferences([]metav1.OwnerReference{*tc.owner})
+			tc.object.SetFinalizers([]string{tc.finalizer})
+			standard.Set(tc.object, metav1.Condition{Type: clusterv1.ReadyCondition, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason})
+			standard.Set(tc.object, metav1.Condition{Type: clusterv1.DeletingCondition, Status: metav1.ConditionFalse, Reason: clusterv1.NotDeletingReason})
+			c := fake.NewClientBuilder().WithScheme(integrationScheme()).
+				WithObjects(cluster, infra, identity, machine, pool, tc.object).
+				WithStatusSubresource(tc.object).Build()
+			g.Expect(c.Delete(testContext, tc.object)).To(Succeed())
+
+			key := client.ObjectKeyFromObject(tc.object)
+			reconcile := tc.reconcile(c, record.NewFakeRecorder(10))
+			_, err := reconcile(testContext, ctrl.Request{NamespacedName: key})
+			g.Expect(err).To(MatchError(ContainSubstring("OCIClusterIdentity list of allowed namespaces")))
+			g.Expect(c.Get(testContext, key, tc.object)).To(Succeed())
+			g.Expect(tc.object.GetFinalizers()).To(ConsistOf(tc.finalizer))
+			g.Expect(tc.object).To(HaveField("Status.Ready", BeTrue()))
+			expectModernHealth(g, tc.object, clusterv1.DeletingCondition, metav1.ConditionTrue)
+			expectModernHealth(g, tc.object, clusterv1.ReadyCondition, metav1.ConditionFalse)
+		})
+	}
+}
+
+func TestUnavailablePoolMemberReportsNotReadyWhileOwnerDeletionWaits(t *testing.T) {
+	const namespace = "member-termination-hook"
+	cluster := &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: namespace}}
+	pool := &clusterv1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "workers", Namespace: namespace}}
+	newMember := func(name string) (*expinfrav1.OCIMachinePoolMachine, *clusterv1.Machine) {
+		owner := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: namespace,
+			Finalizers:  []string{clusterv1.MachineFinalizer},
+			Annotations: map[string]string{clusterv1.PreTerminateDeleteHookAnnotationPrefix + "test": ""},
+		}}
+		member := &expinfrav1.OCIMachinePoolMachine{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: namespace,
+				Labels:          map[string]string{clusterv1.ClusterNameLabel: cluster.Name, clusterv1.MachinePoolNameLabel: pool.Name},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, clusterv1.GroupVersion.WithKind("Machine"))},
+			},
+			Spec:   expinfrav1.OCIMachinePoolMachineSpec{OCID: ptr.To("ocid1.instance.oc1.." + name)},
+			Status: expinfrav1.OCIMachinePoolMachineStatus{Ready: true},
+		}
+		standard.Set(member, metav1.Condition{Type: clusterv1.ReadyCondition, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason})
+		return member, owner
+	}
+	for _, tc := range []struct {
+		name         string
+		change       func(context.Context, client.Client, *expinfrav1.OCIMachinePoolMachine) error
+		cacheUnready bool
+		wantStatus   metav1.ConditionStatus
+		wantDeletion bool
+	}{
+		{
+			name: "concurrent condition update",
+			change: func(ctx context.Context, c client.Client, member *expinfrav1.OCIMachinePoolMachine) error {
+				standard.Set(member, metav1.Condition{
+					Type: clusterv1.DeletingCondition, Status: metav1.ConditionFalse, Reason: clusterv1.NotDeletingReason,
+				})
+				return c.Status().Update(ctx, member)
+			},
+			wantStatus:   metav1.ConditionFalse,
+			wantDeletion: true,
+		},
+		{
+			name:         "stale cached readiness",
+			cacheUnready: true,
+			wantStatus:   metav1.ConditionFalse,
+			wantDeletion: true,
+		},
+		{
+			name: "different OCI instance",
+			change: func(ctx context.Context, c client.Client, member *expinfrav1.OCIMachinePoolMachine) error {
+				member.Spec.OCID = ptr.To("ocid1.instance.oc1..replacement")
+				return c.Update(ctx, member)
+			},
+			wantStatus: metav1.ConditionTrue,
+		},
+		{
+			name: "different machine pool",
+			change: func(ctx context.Context, c client.Client, member *expinfrav1.OCIMachinePoolMachine) error {
+				member.Labels[clusterv1.MachinePoolNameLabel] = "other-pool"
+				return c.Update(ctx, member)
+			},
+			wantStatus: metav1.ConditionTrue,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			failed, failedOwner := newMember("failed")
+			notObserved, notObservedOwner := newMember("not-observed")
+			if tc.cacheUnready {
+				standard.Set(failed, metav1.Condition{Type: clusterv1.ReadyCondition, Status: metav1.ConditionFalse, Reason: clusterv1.NotReadyReason})
+			}
+			liveClient := fake.NewClientBuilder().WithScheme(integrationScheme()).
+				WithObjects(failed, failedOwner, notObserved, notObservedOwner).
+				WithStatusSubresource(failed, notObserved).Build()
+			var cached *expinfrav1.OCIMachinePoolMachine
+			if tc.cacheUnready {
+				g.Expect(liveClient.Get(testContext, client.ObjectKeyFromObject(failed), failed)).To(Succeed())
+				cached = failed.DeepCopy()
+				standard.Set(failed, metav1.Condition{Type: clusterv1.ReadyCondition, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason})
+				g.Expect(liveClient.Status().Update(testContext, failed)).To(Succeed())
+			}
+
+			conflicts := 0
+			c := interceptor.NewClient(liveClient, interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if err := c.List(ctx, list, opts...); err != nil {
+						return err
+					}
+					if members, ok := list.(*expinfrav1.OCIMachinePoolMachineList); ok && cached != nil {
+						for i := range members.Items {
+							if members.Items[i].Name == cached.Name {
+								members.Items[i] = *cached.DeepCopy()
+							}
+						}
+					}
+					return nil
+				},
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if tc.change != nil && subResource == "status" && obj.GetName() == failed.Name && conflicts == 0 {
+						latest := &expinfrav1.OCIMachinePoolMachine{}
+						if err := c.Get(ctx, client.ObjectKeyFromObject(obj), latest); err != nil {
+							return err
+						}
+						if err := tc.change(ctx, c, latest); err != nil {
+							return err
+						}
+					}
+					err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+					if apierrors.IsConflict(err) {
+						conflicts++
+					}
+					return err
+				},
+			})
+			logger := klogr.New()
+			g.Expect(cloudutil.DeleteOrphanedMachinePoolMachines(testContext, cloudutil.MachineParams{
+				Cluster: cluster, MachinePool: pool, Namespace: namespace, Client: c, APIReader: liveClient, Logger: &logger,
+				UnavailableMemberOCIDs: []string{*failed.Spec.OCID},
+			})).To(Succeed())
+
+			if tc.change == nil {
+				g.Expect(conflicts).To(BeZero())
+			} else {
+				g.Expect(conflicts).To(Equal(1))
+			}
+			g.Expect(c.Get(testContext, client.ObjectKeyFromObject(failed), failed)).To(Succeed())
+			g.Expect(failed.DeletionTimestamp.IsZero()).To(BeTrue())
+			g.Expect(failed.Status.Ready).To(BeTrue())
+			expectModernHealth(g, failed, clusterv1.ReadyCondition, tc.wantStatus)
+
+			if tc.wantDeletion && tc.change != nil {
+				expectModernHealth(g, failed, clusterv1.DeletingCondition, metav1.ConditionFalse)
+			}
+			g.Expect(c.Get(testContext, client.ObjectKeyFromObject(failedOwner), failedOwner)).To(Succeed())
+			g.Expect(failedOwner.DeletionTimestamp.IsZero()).To(Equal(!tc.wantDeletion))
+			g.Expect(failedOwner.Finalizers).To(ConsistOf(clusterv1.MachineFinalizer))
+
+			g.Expect(c.Get(testContext, client.ObjectKeyFromObject(notObserved), notObserved)).To(Succeed())
+			expectModernHealth(g, notObserved, clusterv1.ReadyCondition, metav1.ConditionTrue)
+		})
+	}
+}
+
+func TestQueuedPoolMemberSkipsConditionsWhenIndividuallyPaused(t *testing.T) {
+	for _, name := range []string{"active", "deleting"} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			const holdFinalizer = "example.test/hold"
+			member := &expinfrav1.OCIMachinePoolMachine{ObjectMeta: metav1.ObjectMeta{
+				Name: "paused-member", Namespace: "default",
+				Annotations: map[string]string{clusterv1.PausedAnnotation: ""},
+				Finalizers:  []string{expinfrav1.MachinePoolMachineFinalizer, holdFinalizer},
+			}}
+			c := fake.NewClientBuilder().WithScheme(integrationScheme()).
+				WithObjects(member).WithStatusSubresource(member).Build()
+			if name == "deleting" {
+				g.Expect(c.Delete(testContext, member)).To(Succeed())
+			}
+
+			key := client.ObjectKeyFromObject(member)
+			reconciler := &expcontrollers.OCIMachinePoolMachineReconciler{Client: c}
+			_, err := reconciler.Reconcile(testContext, ctrl.Request{NamespacedName: key})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(c.Get(testContext, key, member)).To(Succeed())
+			g.Expect(member.Status.V1Beta2).To(BeNil())
+			if name == "deleting" {
+				g.Expect(member.Finalizers).To(ConsistOf(holdFinalizer))
+			} else {
+				g.Expect(member.Finalizers).To(ConsistOf(expinfrav1.MachinePoolMachineFinalizer, holdFinalizer))
+			}
+		})
+	}
 }

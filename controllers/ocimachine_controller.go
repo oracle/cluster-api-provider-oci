@@ -112,6 +112,16 @@ func (r *OCIMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 
+	// Report deletion even if a prerequisite prevents creating the OCI scope.
+	var machineScope *scope.MachineScope
+	defer func() {
+		if machineScope == nil && !ociMachine.GetDeletionTimestamp().IsZero() {
+			if err := cloudutil.PatchDeletingReadyConditions(ctx, r.Client, ociMachine); err != nil && reterr == nil {
+				reterr = err
+			}
+		}
+	}()
+
 	ociCluster := &infrastructurev1beta2.OCICluster{}
 	ociClusterName := client.ObjectKey{
 		Namespace: cluster.Namespace,
@@ -154,7 +164,7 @@ func (r *OCIMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Create the machine scope
-	machineScope, err := scope.NewMachineScope(scope.MachineScopeParams{
+	machineScope, err = scope.NewMachineScope(scope.MachineScopeParams{
 		Client:                    r.Client,
 		ComputeClient:             clients.ComputeClient,
 		BlockVolumeClient:         clients.BlockVolumeClient,
@@ -174,17 +184,7 @@ func (r *OCIMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Always close the scope when exiting this function so we can persist any GCPMachine changes.
 	defer func() {
 		if !ociMachine.GetDeletionTimestamp().IsZero() {
-			v1beta2conditions.Set(ociMachine, metav1.Condition{
-				Type:   clusterv1.DeletingCondition,
-				Status: metav1.ConditionTrue,
-				Reason: clusterv1.DeletingReason,
-			})
-			v1beta2conditions.Set(ociMachine, metav1.Condition{
-				Type:    clusterv1.ReadyCondition,
-				Status:  metav1.ConditionFalse,
-				Reason:  clusterv1.DeletingReason,
-				Message: "Infrastructure is being deleted",
-			})
+			cloudutil.SetDeletingReadyConditions(ociMachine)
 		} else {
 			v1beta2conditions.Set(ociMachine, metav1.Condition{
 				Type:   clusterv1.DeletingCondition,

@@ -141,9 +141,10 @@ func (m *VirtualMachinePoolScope) GetWorkerMachineSubnet() *string {
 	return nil
 }
 
-// ListandSetMachinePoolInstances retrieves a virtual node pools instances and sets them in the ProviderIDList
-func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Context, nodePool *oke.VirtualNodePool) ([]infrav2exp.OCIMachinePoolMachine, error) {
+// ListandSetMachinePoolInstances returns eligible members and the IDs of members confirmed unavailable.
+func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Context, nodePool *oke.VirtualNodePool) ([]infrav2exp.OCIMachinePoolMachine, []string, error) {
 	machines := make([]infrav2exp.OCIMachinePoolMachine, 0)
+	var unavailableMemberOCIDs []string
 	var page *string
 	for {
 		reqList := oke.ListVirtualNodesRequest{
@@ -153,12 +154,15 @@ func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Con
 
 		response, err := m.ContainerEngineClient.ListVirtualNodes(ctx, reqList)
 		if err != nil {
-			return machines, err
+			return machines, unavailableMemberOCIDs, err
 		}
 		for _, node := range response.Items {
 			// deleted nodes should not be considered
 			if node.LifecycleState == oke.VirtualNodeLifecycleStateDeleted ||
 				node.LifecycleState == oke.VirtualNodeLifecycleStateFailed {
+				if node.Id != nil {
+					unavailableMemberOCIDs = append(unavailableMemberOCIDs, *node.Id)
+				}
 				continue
 			}
 			ready := false
@@ -186,7 +190,7 @@ func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Con
 			page = response.OpcNextPage
 		}
 	}
-	return machines, nil
+	return machines, unavailableMemberOCIDs, nil
 }
 
 // IsResourceCreatedByClusterAPI determines if the virtual node pool was created by the cluster using the

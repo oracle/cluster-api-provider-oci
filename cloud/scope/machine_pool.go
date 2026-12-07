@@ -262,17 +262,21 @@ func (m *MachinePoolScope) ListMachinePoolInstances(ctx context.Context) ([]core
 	return instanceSummaries, nil
 }
 
-// SetListandSetMachinePoolInstances retrieves a machine pools instances and sets them in the ProviderIDList
-func (m *MachinePoolScope) SetListandSetMachinePoolInstances(ctx context.Context) ([]infrav2exp.OCIMachinePoolMachine, error) {
+// SetListandSetMachinePoolInstances returns eligible members and the IDs of members confirmed unavailable.
+func (m *MachinePoolScope) SetListandSetMachinePoolInstances(ctx context.Context) ([]infrav2exp.OCIMachinePoolMachine, []string, error) {
 	poolInstanceSummaries, err := m.ListMachinePoolInstances(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	machines := make([]infrav2exp.OCIMachinePoolMachine, 0)
+	var unavailableMemberOCIDs []string
 
 	for _, instance := range poolInstanceSummaries {
 		// deleted nodes should not be considered
 		if strings.EqualFold(*instance.State, "TERMINATED") {
+			if instance.Id != nil {
+				unavailableMemberOCIDs = append(unavailableMemberOCIDs, *instance.Id)
+			}
 			continue
 		}
 		ready := false
@@ -294,7 +298,7 @@ func (m *MachinePoolScope) SetListandSetMachinePoolInstances(ctx context.Context
 			},
 		})
 	}
-	return machines, nil
+	return machines, unavailableMemberOCIDs, nil
 }
 
 // GetBootstrapData returns the bootstrap data from the secret in the Machine's bootstrap.dataSecretName.

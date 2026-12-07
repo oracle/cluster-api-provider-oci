@@ -118,6 +118,17 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		logger.Info("OCIMachinePool or linked Cluster is marked as paused. Won't reconcile")
 		return ctrl.Result{}, nil
 	}
+
+	// Report deletion even if a prerequisite prevents creating the OCI scope.
+	var machinePoolScope *scope.MachinePoolScope
+	defer func() {
+		if machinePoolScope == nil && !ociMachinePool.GetDeletionTimestamp().IsZero() {
+			if err := cloudutil.PatchDeletingReadyConditions(ctx, r.Client, ociMachinePool); err != nil && reterr == nil {
+				reterr = err
+			}
+		}
+	}()
+
 	var clusterAccessor scope.OCIClusterAccessor
 	if cluster.Spec.InfrastructureRef.Kind == "OCICluster" {
 		ociCluster := &infrastructurev1beta2.OCICluster{}
@@ -160,7 +171,7 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Create the machine pool scope
-	machinePoolScope, err := scope.NewMachinePoolScope(scope.MachinePoolScopeParams{
+	machinePoolScope, err = scope.NewMachinePoolScope(scope.MachinePoolScopeParams{
 		Client:                  r.Client,
 		ComputeManagementClient: clients.ComputeManagementClient,
 		Logger:                  &logger,
@@ -177,17 +188,7 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Always close the scope when exiting this function so we can persist any OCIMachinePool changes.
 	defer func() {
 		if !ociMachinePool.GetDeletionTimestamp().IsZero() {
-			v1beta2conditions.Set(ociMachinePool, metav1.Condition{
-				Type:   clusterv1.DeletingCondition,
-				Status: metav1.ConditionTrue,
-				Reason: clusterv1.DeletingReason,
-			})
-			v1beta2conditions.Set(ociMachinePool, metav1.Condition{
-				Type:    clusterv1.ReadyCondition,
-				Status:  metav1.ConditionFalse,
-				Reason:  clusterv1.DeletingReason,
-				Message: "Infrastructure is being deleted",
-			})
+			cloudutil.SetDeletingReadyConditions(ociMachinePool)
 		} else {
 			v1beta2conditions.Set(ociMachinePool, metav1.Condition{
 				Type:   clusterv1.DeletingCondition,
@@ -469,7 +470,7 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 			Reason: clusterv1.ReadyReason,
 		})
 
-		machines, err := machinePoolScope.SetListandSetMachinePoolInstances(ctx)
+		machines, unavailableMemberOCIDs, err := machinePoolScope.SetListandSetMachinePoolInstances(ctx)
 		if err != nil {
 			return reconcile.Result{}, err
 		}
@@ -484,7 +485,7 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 		}
 		machinePoolScope.OCIMachinePool.Spec.ProviderIDList = providerIDList
 
-		err = r.reconcileMachines(ctx, err, machinePoolScope, machines)
+		err = r.reconcileMachines(ctx, err, machinePoolScope, machines, unavailableMemberOCIDs)
 		if err != nil {
 			return reconcile.Result{}, err
 		}
@@ -597,19 +598,20 @@ func (r *OCIMachinePoolReconciler) reconcileDelete(ctx context.Context, machineP
 	return ctrl.Result{}, nil
 }
 
-func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err error, machinePoolScope *scope.MachinePoolScope, specInfraMachines []infrav2exp.OCIMachinePoolMachine) error {
+func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err error, machinePoolScope *scope.MachinePoolScope, specInfraMachines []infrav2exp.OCIMachinePoolMachine, unavailableMemberOCIDs []string) error {
 	params := cloudutil.MachineParams{
-		InfraMachinePool:     machinePoolScope.OCIMachinePool,
-		Cluster:              machinePoolScope.Cluster,
-		MachinePool:          machinePoolScope.MachinePool,
-		InfraMachinePoolName: machinePoolScope.OCIMachinePool.Name,
-		Namespace:            machinePoolScope.OCIMachinePool.Namespace,
-		SpecInfraMachines:    specInfraMachines,
-		Client:               r.Client,
-		APIReader:            r.apiReader,
-		Logger:               machinePoolScope.Logger,
-		InfraMachinePoolKind: machinePoolScope.OCIMachinePool.Kind,
-		InfraMachinePoolUID:  machinePoolScope.OCIMachinePool.UID,
+		InfraMachinePool:       machinePoolScope.OCIMachinePool,
+		Cluster:                machinePoolScope.Cluster,
+		MachinePool:            machinePoolScope.MachinePool,
+		InfraMachinePoolName:   machinePoolScope.OCIMachinePool.Name,
+		Namespace:              machinePoolScope.OCIMachinePool.Namespace,
+		SpecInfraMachines:      specInfraMachines,
+		UnavailableMemberOCIDs: unavailableMemberOCIDs,
+		Client:                 r.Client,
+		APIReader:              r.apiReader,
+		Logger:                 machinePoolScope.Logger,
+		InfraMachinePoolKind:   machinePoolScope.OCIMachinePool.Kind,
+		InfraMachinePoolUID:    machinePoolScope.OCIMachinePool.UID,
 	}
 	err = cloudutil.CreateMachinePoolMachinesIfNotExists(ctx, params)
 	if err != nil {

@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/util/annotations"
 	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
@@ -66,24 +67,26 @@ func (r *OCIMachinePoolMachineReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 	defer func() {
-		if !ociMachinePoolMachine.GetDeletionTimestamp().IsZero() {
-			v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
-				Type:   clusterv1.DeletingCondition,
-				Status: metav1.ConditionTrue,
-				Reason: clusterv1.DeletingReason,
-			})
-			v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
-				Type:    clusterv1.ReadyCondition,
-				Status:  metav1.ConditionFalse,
-				Reason:  clusterv1.DeletingReason,
-				Message: "Infrastructure is being deleted",
-			})
-		} else {
-			v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
-				Type:   clusterv1.DeletingCondition,
-				Status: metav1.ConditionFalse,
-				Reason: clusterv1.NotDeletingReason,
-			})
+		if !annotations.HasPaused(ociMachinePoolMachine) {
+			if !ociMachinePoolMachine.GetDeletionTimestamp().IsZero() {
+				v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
+					Type:   clusterv1.DeletingCondition,
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.DeletingReason,
+				})
+				v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
+					Type:    clusterv1.ReadyCondition,
+					Status:  metav1.ConditionFalse,
+					Reason:  clusterv1.DeletingReason,
+					Message: "Infrastructure is being deleted",
+				})
+			} else {
+				v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
+					Type:   clusterv1.DeletingCondition,
+					Status: metav1.ConditionFalse,
+					Reason: clusterv1.NotDeletingReason,
+				})
+			}
 		}
 		if err := helper.Patch(ctx, ociMachinePoolMachine, v1beta1patch.WithOwnedV1Beta2Conditions{
 			Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition},
