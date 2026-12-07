@@ -26,8 +26,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	infrastructurev1beta1 "github.com/oracle/cluster-api-provider-oci/api/v1beta1"
@@ -60,22 +58,7 @@ var (
 	testEnvironment           *testenv.Environment
 	fakeOCI                   *fakeOCIBackend
 	integrationClientProvider *scope.ClientProvider
-	poolMemberWatchLists      sync.Map // namespace to *atomic.Int64
 )
-
-type poolMemberWatchClient struct {
-	client.Client
-}
-
-func (c poolMemberWatchClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if _, isPoolMemberList := list.(*expv1beta2.OCIMachinePoolMachineList); isPoolMemberList {
-		namespace := (&client.ListOptions{}).ApplyOptions(opts).Namespace
-		if count, ok := poolMemberWatchLists.Load(namespace); ok {
-			count.(*atomic.Int64).Add(1)
-		}
-	}
-	return c.Client.List(ctx, list, opts...)
-}
 
 func TestMain(m *testing.M) {
 	ctrl.SetLogger(klog.Background())
@@ -243,7 +226,7 @@ func setupManager(ctx context.Context, mgr manager.Manager) error {
 			name: "OCIMachinePoolMachine",
 			setup: func() error {
 				return (&expcontrollers.OCIMachinePoolMachineReconciler{
-					Client:         poolMemberWatchClient{Client: mgr.GetClient()},
+					Client:         mgr.GetClient(),
 					Scheme:         mgr.GetScheme(),
 					ClientProvider: integrationClientProvider,
 					Region:         scope.MockTestRegion,

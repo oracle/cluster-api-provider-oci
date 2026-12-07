@@ -23,10 +23,14 @@ import (
 	"github.com/golang/mock/gomock"
 	. "github.com/onsi/gomega"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	mock_scope "github.com/oracle/cluster-api-provider-oci/cloud/scope/mocks"
+	"github.com/oracle/cluster-api-provider-oci/cloud/services/identity/mock_identity"
 	"github.com/oracle/oci-go-sdk/v65/common"
+	"github.com/oracle/oci-go-sdk/v65/identity"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -742,4 +746,30 @@ func getOCIManagedClusterWithOwner() *infrastructurev1beta2.OCIManagedCluster {
 		},
 	}
 	return ociCluster
+}
+
+func TestExternallyManagedClusterCanFinishExistingDeletion(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	infra := getOCIManagedClusterWithOwner()
+	infra.Annotations = map[string]string{clusterv1.ManagedByAnnotation: "external"}
+	infra.Finalizers = []string{infrastructurev1beta2.ManagedClusterFinalizer}
+	infra.Spec.NetworkSpec.SkipNetworkManagement = true
+	cluster := getCluster()
+	cluster.Spec.InfrastructureRef.Kind = "OCIManagedCluster"
+	cluster.Spec.InfrastructureRef.Name = infra.Name
+	kubeClient := fake.NewClientBuilder().WithObjects(cluster, infra).WithStatusSubresource(infra).Build()
+	g.Expect(kubeClient.Delete(ctx, infra)).To(Succeed())
+	identityClient := mock_identity.NewMockClient(gomock.NewController(t))
+	identityClient.EXPECT().ListRegions(gomock.Any()).Return(identity.ListRegionsResponse{
+		Items: []identity.Region{{Name: common.String(scope.MockTestRegion), Key: common.String("LXN")}},
+	}, nil).AnyTimes()
+	provider, err := scope.MockNewClientProvider(scope.MockOCIClients{IdentityClient: identityClient})
+	g.Expect(err).NotTo(HaveOccurred())
+	r := &OCIManagedClusterReconciler{Client: kubeClient, Recorder: record.NewFakeRecorder(10), ClientProvider: provider, Region: scope.MockTestRegion}
+	key := client.ObjectKeyFromObject(infra)
+	_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	g.Expect(err).NotTo(HaveOccurred())
+	stored := &infrastructurev1beta2.OCIManagedCluster{}
+	g.Expect(apierrors.IsNotFound(kubeClient.Get(ctx, key, stored))).To(BeTrue(), "cluster should be gone after CAPOCI removes its finalizer")
 }

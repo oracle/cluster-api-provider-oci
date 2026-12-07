@@ -27,19 +27,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	"sigs.k8s.io/cluster-api/util"
-	"sigs.k8s.io/cluster-api/util/annotations"
 	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
 type OCIMachinePoolMachineReconciler struct {
@@ -66,20 +60,6 @@ func (r *OCIMachinePoolMachineReconciler) Reconcile(ctx context.Context, req ctr
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
-	}
-	isPaused := annotations.HasPaused(ociMachinePoolMachine)
-	if name := ociMachinePoolMachine.Labels[clusterv1.ClusterNameLabel]; name != "" {
-		cluster := &clusterv1.Cluster{}
-		if err := r.Get(ctx, client.ObjectKey{Namespace: ociMachinePoolMachine.Namespace, Name: name}, cluster); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, err
-			}
-		} else {
-			isPaused = annotations.IsPaused(cluster, ociMachinePoolMachine)
-		}
-	}
-	if isPaused {
-		return ctrl.Result{}, nil
 	}
 	helper, err := v1beta1patch.NewHelper(ociMachinePoolMachine, r.Client)
 	if err != nil {
@@ -118,27 +98,10 @@ func (r *OCIMachinePoolMachineReconciler) Reconcile(ctx context.Context, req ctr
 }
 
 func (r *OCIMachinePoolMachineReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, options controller.Options) error {
-	clusterToObjectFunc, err := util.ClusterToTypedObjectsMapper(r.Client, &infrav2exp.OCIMachinePoolMachineList{}, mgr.GetScheme())
-	if err != nil {
-		return err
-	}
-	err = ctrl.NewControllerManagedBy(mgr).
+	err := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(options).
 		For(&infrav2exp.OCIMachinePoolMachine{}).
 		WithEventFilter(predicates.ResourceNotPaused(mgr.GetScheme(), ctrl.LoggerFrom(ctx))).
-		Watches(
-			&clusterv1.Cluster{},
-			handler.EnqueueRequestsFromMapFunc(clusterToObjectFunc),
-			builder.WithPredicates(predicate.Funcs{
-				// Only unpause updates need to wake every member. Use both pause signals
-				// so clearing the last one wakes members even when the other cleared first.
-				UpdateFunc: func(e event.UpdateEvent) bool {
-					oldCluster := e.ObjectOld.(*clusterv1.Cluster)
-					newCluster := e.ObjectNew.(*clusterv1.Cluster)
-					return annotations.IsPaused(oldCluster, oldCluster) && !annotations.IsPaused(newCluster, newCluster)
-				},
-			}),
-		).
 		Complete(r)
 
 	if err != nil {

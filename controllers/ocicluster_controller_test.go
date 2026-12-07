@@ -26,12 +26,15 @@ import (
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	mock_scope "github.com/oracle/cluster-api-provider-oci/cloud/scope/mocks"
 	"github.com/oracle/cluster-api-provider-oci/cloud/services/identity/mock_identity"
+	"github.com/oracle/cluster-api-provider-oci/cloud/services/loadbalancer/mock_lb"
 	"github.com/oracle/cluster-api-provider-oci/cloud/services/vcn/mock_vcn"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
 	"github.com/oracle/oci-go-sdk/v65/identity"
+	"github.com/oracle/oci-go-sdk/v65/loadbalancer"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -243,6 +246,42 @@ func TestClusterIdentityNamespaceLookupErrorPreservesReadiness(t *testing.T) {
 			g.Expect(errors.Is(err, lookupErr)).To(BeTrue(), "the original lookup error must reach the reconciler")
 		})
 	}
+}
+
+func TestOCIClusterReconciler_QueuedDeletionContinuesAfterExternalAnnotation(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	infra := getOCIClusterWithOwner()
+	infra.Finalizers = []string{infrastructurev1beta2.ClusterFinalizer}
+	infra.Spec.NetworkSpec.SkipNetworkManagement = true
+	infra.Spec.NetworkSpec.APIServerLB.LoadBalancerType = infrastructurev1beta2.LoadBalancerTypeLB
+	cluster := getCluster()
+	cluster.Spec.InfrastructureRef.Kind = "OCICluster"
+	cluster.Spec.InfrastructureRef.Name = infra.Name
+	kubeClient := fake.NewClientBuilder().WithObjects(cluster, infra).WithStatusSubresource(infra).Build()
+	lbClient := mock_lb.NewMockLoadBalancerClient(gomock.NewController(t))
+	lookupErr := errors.New("temporary OCI load balancer lookup failure")
+	gomock.InOrder(
+		lbClient.EXPECT().ListLoadBalancers(gomock.Any(), gomock.Any()).Return(loadbalancer.ListLoadBalancersResponse{}, lookupErr),
+		lbClient.EXPECT().ListLoadBalancers(gomock.Any(), gomock.Any()).Return(loadbalancer.ListLoadBalancersResponse{}, nil),
+	)
+	provider, err := scope.MockNewClientProvider(scope.MockOCIClients{LoadBalancerClient: lbClient})
+	g.Expect(err).NotTo(HaveOccurred())
+	r := &OCIClusterReconciler{Client: kubeClient, ClientProvider: provider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10)}
+	key := client.ObjectKeyFromObject(infra)
+	req := reconcile.Request{NamespacedName: key}
+
+	g.Expect(kubeClient.Delete(ctx, infra)).To(Succeed())
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(errors.Is(err, lookupErr)).To(BeTrue())
+
+	g.Expect(kubeClient.Get(ctx, key, infra)).To(Succeed())
+	before := infra.DeepCopy()
+	infra.Annotations = map[string]string{clusterv1.ManagedByAnnotation: "external"}
+	g.Expect(kubeClient.Patch(ctx, infra, client.MergeFrom(before))).To(Succeed())
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(apierrors.IsNotFound(kubeClient.Get(ctx, key, infra))).To(BeTrue())
 }
 
 func TestOCIClusterReconciler_reconcile(t *testing.T) {

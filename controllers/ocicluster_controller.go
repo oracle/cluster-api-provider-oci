@@ -85,10 +85,6 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
-	if annotations.IsExternallyManaged(ociCluster) {
-		return ctrl.Result{}, nil
-	}
-
 	// Fetch the Cluster.
 	cluster, err := util.GetOwnerCluster(ctx, r.Client, ociCluster.ObjectMeta)
 	if err != nil {
