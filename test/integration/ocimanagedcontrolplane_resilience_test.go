@@ -28,15 +28,18 @@ import (
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
+	"github.com/oracle/cluster-api-provider-oci/controllers"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	oke "github.com/oracle/oci-go-sdk/v65/containerengine"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 func TestOCIManagedControlPlaneRecoversFromCloudFailuresAndAsyncStates(t *testing.T) {
@@ -47,7 +50,7 @@ func TestOCIManagedControlPlaneRecoversFromCloudFailuresAndAsyncStates(t *testin
 
 	fixture := createManagedControlPlaneFixture(t, "oke-recovery", "oke-recovery-integration")
 	t.Cleanup(func() {
-		for _, operation := range []fakeOKEOperation{createClusterOperation, createKubeconfigOperation, updateClusterOperation, deleteClusterOperation} {
+		for _, operation := range []fakeOKEOperation{createClusterOperation, createKubeconfigOperation, getAddonOperation, updateClusterOperation, deleteClusterOperation} {
 			fakeOCI.oke.clearFailure(operation)
 		}
 	})
@@ -63,6 +66,7 @@ func TestOCIManagedControlPlaneRecoversFromCloudFailuresAndAsyncStates(t *testin
 		stored := &infrastructurev1beta2.OCIManagedControlPlane{}
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, controlPlaneKey, stored)).To(Succeed())
 		g.Expect(controllerutil.ContainsFinalizer(stored, infrastructurev1beta2.ControlPlaneFinalizer)).To(BeTrue())
+		expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionFalse)
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 	waitForWarningEvent(t, fixture.namespace.Name, fixture.controlPlane.Name, "ReconcileError", "injected OKE cluster create failure")
 
@@ -89,6 +93,13 @@ func TestOCIManagedControlPlaneRecoversFromCloudFailuresAndAsyncStates(t *testin
 	fakeOCI.oke.setClusterState(clusterID, oke.ClusterLifecycleStateActive)
 	triggerObjectReconcile(t, fixture.controlPlane)
 	waitForOKEAttempt(t, createKubeconfigOperation, 0)
+	g.Eventually(func(g Gomega) {
+		stored := &infrastructurev1beta2.OCIManagedControlPlane{}
+		g.Expect(testEnvironment.GetAPIReader().Get(testContext, controlPlaneKey, stored)).To(Succeed())
+		g.Expect(stored.Status.Initialized).To(BeFalse())
+		expectModernHealth(g, stored, string(infrastructurev1beta2.ControlPlaneReadyCondition), metav1.ConditionTrue)
+		expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionFalse)
+	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 	g.Consistently(func() bool {
 		err := testEnvironment.GetAPIReader().Get(testContext, client.ObjectKey{Name: fixture.cluster.Name + "-kubeconfig", Namespace: fixture.namespace.Name}, &corev1.Secret{})
 		return apierrors.IsNotFound(err)
@@ -97,6 +108,78 @@ func TestOCIManagedControlPlaneRecoversFromCloudFailuresAndAsyncStates(t *testin
 	fakeOCI.oke.clearFailure(createKubeconfigOperation)
 	triggerObjectReconcile(t, fixture.controlPlane)
 	waitForManagedControlPlaneReady(t, fixture, clusterID, 1)
+
+	liveClient, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	reconciler := &controllers.OCIManagedClusterControlPlaneReconciler{
+		Client: liveClient, ClientProvider: integrationClientProvider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10),
+	}
+	request := reconcile.Request{NamespacedName: controlPlaneKey}
+	stored := &infrastructurev1beta2.OCIManagedControlPlane{}
+	g.Expect(liveClient.Get(testContext, controlPlaneKey, stored)).To(Succeed())
+	expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionTrue)
+
+	fakeOCI.oke.setClusterState(clusterID, oke.ClusterLifecycleStateUpdating)
+	result, err := reconciler.Reconcile(testContext, request)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(30 * time.Second))
+	g.Expect(liveClient.Get(testContext, controlPlaneKey, stored)).To(Succeed())
+	expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionTrue)
+
+	fakeOCI.oke.setClusterState(clusterID, oke.ClusterLifecycleStateActive)
+	kubeconfigErr := errors.New("injected kubeconfig recreation failure")
+	fakeOCI.oke.setFailure(createKubeconfigOperation, kubeconfigErr)
+	kubeconfigKey := client.ObjectKey{Name: fixture.cluster.Name + "-kubeconfig", Namespace: fixture.namespace.Name}
+	kubeconfig := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: kubeconfigKey.Name, Namespace: kubeconfigKey.Namespace}}
+	g.Expect(liveClient.Delete(testContext, kubeconfig)).To(Succeed())
+	_, err = reconciler.Reconcile(testContext, request)
+	g.Expect(err).To(MatchError(kubeconfigErr))
+	g.Expect(liveClient.Get(testContext, controlPlaneKey, stored)).To(Succeed())
+	g.Expect(stored.Status.Initialized).To(BeTrue())
+	expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionFalse)
+
+	fakeOCI.oke.setClusterState(clusterID, oke.ClusterLifecycleStateUpdating)
+	result, err = reconciler.Reconcile(testContext, request)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(30 * time.Second))
+	g.Expect(apierrors.IsNotFound(liveClient.Get(testContext, kubeconfigKey, &corev1.Secret{}))).To(BeTrue())
+	g.Expect(liveClient.Get(testContext, controlPlaneKey, stored)).To(Succeed())
+	expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionFalse)
+
+	fakeOCI.oke.clearFailure(createKubeconfigOperation)
+	fakeOCI.oke.setClusterState(clusterID, oke.ClusterLifecycleStateActive)
+	g.Eventually(func(g Gomega) {
+		_, err := reconciler.Reconcile(testContext, request)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(liveClient.Get(testContext, kubeconfigKey, &corev1.Secret{})).To(Succeed())
+		g.Expect(liveClient.Get(testContext, controlPlaneKey, stored)).To(Succeed())
+		expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionTrue)
+	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+
+	before := stored.DeepCopy()
+	addonErr := errors.New("injected OKE addon lookup failure")
+	fakeOCI.oke.setFailure(getAddonOperation, addonErr)
+	stored.Spec.Addons = []infrastructurev1beta2.Addon{{Name: common.String("KubernetesDashboard")}}
+	g.Expect(liveClient.Patch(testContext, stored, client.MergeFrom(before))).To(Succeed())
+	_, err = reconciler.Reconcile(testContext, request)
+	g.Expect(err).To(MatchError(addonErr))
+	g.Expect(liveClient.Get(testContext, controlPlaneKey, stored)).To(Succeed())
+	expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionTrue)
+	g.Expect(stored.Status.Initialized).To(BeTrue())
+	g.Expect(stored.Status.Ready).To(BeTrue())
+
+	// A failure of OKE itself still takes precedence over prior healthy conditions.
+	fakeOCI.oke.setClusterState(clusterID, oke.ClusterLifecycleStateFailed)
+	_, err = reconciler.Reconcile(testContext, request)
+	g.Expect(err).To(MatchError(ContainSubstring("invalid lifecycle state FAILED")))
+	g.Expect(liveClient.Get(testContext, controlPlaneKey, stored)).To(Succeed())
+	expectModernHealth(g, stored, clusterv1.AvailableCondition, metav1.ConditionFalse)
+
+	before = stored.DeepCopy()
+	stored.Spec.Addons = nil
+	g.Expect(liveClient.Patch(testContext, stored, client.MergeFrom(before))).To(Succeed())
+	fakeOCI.oke.clearFailure(getAddonOperation)
+	fakeOCI.oke.setClusterState(clusterID, oke.ClusterLifecycleStateActive)
 
 	updateAttempts := fakeOCI.oke.operationAttemptCount(updateClusterOperation)
 	fakeOCI.oke.setFailure(updateClusterOperation, errors.New("injected OKE cluster update failure"))
@@ -159,6 +242,45 @@ func TestOCIManagedControlPlaneRecoversFromCloudFailuresAndAsyncStates(t *testin
 		err := testEnvironment.GetAPIReader().Get(testContext, controlPlaneKey, &infrastructurev1beta2.OCIManagedControlPlane{})
 		return apierrors.IsNotFound(err)
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(BeTrue())
+}
+
+func TestOCIManagedControlPlaneRemainsAvailableAfterRejectedTagUpdate(t *testing.T) {
+	g := NewWithT(t)
+	fakeOCI.reset()
+	fixture := createManagedControlPlaneFixture(t, "oke-tag-update", "oke-tag-update-integration")
+	t.Cleanup(func() { fakeOCI.oke.clearFailure(updateClusterOperation) })
+	clusterID := "ocid1.cluster.oc1..tag-update"
+	fakeOCI.oke.seedCluster(adoptedOKECluster(fixture, clusterID, ociutil.BuildClusterTags(fixture.managedCluster.Spec.OCIResourceIdentifier)))
+	unpauseCluster(t, fixture.cluster)
+	triggerObjectReconcile(t, fixture.controlPlane)
+	waitForManagedControlPlaneReady(t, fixture, clusterID, 0)
+
+	liveClient, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	key := client.ObjectKeyFromObject(fixture.controlPlane)
+	controlPlane := &infrastructurev1beta2.OCIManagedControlPlane{}
+	g.Expect(liveClient.Get(testContext, key, controlPlane)).To(Succeed())
+	expectModernHealth(g, controlPlane, clusterv1.AvailableCondition, metav1.ConditionTrue)
+
+	updateErr := errors.New("injected OKE tag update rejection")
+	fakeOCI.oke.setFailure(updateClusterOperation, updateErr)
+	infra := &infrastructurev1beta2.OCIManagedCluster{}
+	g.Expect(liveClient.Get(testContext, client.ObjectKeyFromObject(fixture.managedCluster), infra)).To(Succeed())
+	before := infra.DeepCopy()
+	infra.Spec.FreeformTags = map[string]string{"test-tag": "rejected"}
+	g.Expect(liveClient.Patch(testContext, infra, client.MergeFrom(before))).To(Succeed())
+
+	reconciler := &controllers.OCIManagedClusterControlPlaneReconciler{
+		Client: liveClient, ClientProvider: integrationClientProvider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10),
+	}
+	_, err = reconciler.Reconcile(testContext, reconcile.Request{NamespacedName: key})
+	g.Expect(err).To(MatchError(updateErr))
+	active, found := fakeOCI.oke.cluster(clusterID)
+	g.Expect(found).To(BeTrue())
+	g.Expect(active.LifecycleState).To(Equal(oke.ClusterLifecycleStateActive))
+	g.Expect(active.FreeformTags).NotTo(HaveKey("test-tag"))
+	g.Expect(liveClient.Get(testContext, key, controlPlane)).To(Succeed())
+	expectModernHealth(g, controlPlane, clusterv1.AvailableCondition, metav1.ConditionTrue)
 }
 
 func TestOCIManagedControlPlaneAdoptsOnlyOwnedOKECluster(t *testing.T) {
@@ -238,8 +360,7 @@ func createManagedControlPlaneFixture(t *testing.T, name, resourceIdentifier str
 	g.Expect(testEnvironment.Create(testContext, fixture.managedCluster)).To(Succeed())
 	storedManagedCluster := &infrastructurev1beta2.OCIManagedCluster{}
 	g.Expect(testEnvironment.GetAPIReader().Get(testContext, client.ObjectKeyFromObject(fixture.managedCluster), storedManagedCluster)).To(Succeed())
-	storedManagedCluster.Status.Ready = true
-	g.Expect(testEnvironment.Status().Update(testContext, storedManagedCluster)).To(Succeed())
+	setLegacyReady(t, storedManagedCluster, true)
 	fixture.controlPlane = &infrastructurev1beta2.OCIManagedControlPlane{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: fixture.namespace.Name,

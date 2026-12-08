@@ -19,7 +19,9 @@ package scope
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -38,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -185,6 +188,30 @@ func TestInstanceConfigCreate(t *testing.T) {
 		g.Expect(condition.Status).To(Equal(corev1.ConditionFalse))
 		g.Expect(condition.Reason).To(Equal(infrav2exp.LaunchTemplateCreateFailedReason))
 		g.Expect(condition.Message).To(Equal(err.Error()))
+		modernCondition := v1beta2conditions.Get(ms.OCIMachinePool, string(infrav2exp.LaunchTemplateReadyCondition))
+		g.Expect(modernCondition).NotTo(BeNil())
+		g.Expect(modernCondition.Message).To(Equal("Please check controller logs for errors"))
+	})
+
+	t.Run("oversized OCI create error", func(t *testing.T) {
+		g := NewWithT(t)
+		setup(t, g)
+		defer teardown(t, g)
+
+		ociErr := errors.New(strings.Repeat("x", 32769))
+		computeManagementClient.EXPECT().CreateInstanceConfiguration(gomock.Any(), gomock.Any()).
+			Return(core.CreateInstanceConfigurationResponse{}, ociErr)
+
+		err := ms.createInstanceConfiguration(context.Background(), nil, nil, nil, "hash")
+		g.Expect(err).To(MatchError(ociErr))
+		legacyCondition := v1beta1conditions.Get(ms.OCIMachinePool, infrav2exp.LaunchTemplateReadyCondition)
+		g.Expect(legacyCondition).NotTo(BeNil())
+		g.Expect(legacyCondition.Message).To(Equal(ociErr.Error()))
+		modernCondition := v1beta2conditions.Get(ms.OCIMachinePool, string(infrav2exp.LaunchTemplateReadyCondition))
+		g.Expect(modernCondition).NotTo(BeNil())
+		g.Expect(modernCondition.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(modernCondition.Reason).To(Equal(infrav2exp.LaunchTemplateCreateFailedReason))
+		g.Expect(modernCondition.Message).To(Equal("Please check controller logs for errors"))
 	})
 
 	tests := []struct {

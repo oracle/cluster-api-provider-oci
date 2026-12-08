@@ -30,6 +30,7 @@ import (
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/annotations"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -50,9 +52,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+type controlPlaneAvailability uint8
+
+const (
+	availabilityUnconfirmed controlPlaneAvailability = iota
+	availabilityConfirmed
+	availabilityPreserved
+)
+
 // OCIManagedClusterControlPlaneReconciler reconciles a OCIManagedControlPlane object
 type OCIManagedClusterControlPlaneReconciler struct {
 	client.Client
+	apiReader      client.Reader
 	Scheme         *runtime.Scheme
 	Recorder       record.EventRecorder
 	Region         string
@@ -73,6 +84,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 	logger = logger.WithValues(scope.OCIManagedClusterKind, req.NamespacedName)
 
 	logger.Info("Inside managed control plane reconciler")
+	availability := availabilityUnconfirmed
 
 	// Fetch the OCI managed control plane
 	controlPlane := &infrastructurev1beta2.OCIManagedControlPlane{}
@@ -83,6 +95,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 		}
 		return ctrl.Result{}, err
 	}
+
 	// Fetch the Cluster.
 	cluster, err := util.GetOwnerCluster(ctx, r.Client, controlPlane.ObjectMeta)
 	if err != nil {
@@ -107,22 +120,88 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 		Name:      cluster.Spec.InfrastructureRef.Name,
 	}
 
-	if err := r.Client.Get(ctx, ociClusterName, ociManagedCluster); err != nil {
+	infrastructureErr := r.Client.Get(ctx, ociClusterName, ociManagedCluster)
+	if infrastructureErr != nil {
 		logger.Info("Cluster is not available yet")
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeWarning, "ClusterNotAvailable", "Cluster is not available yet")
+		if !apierrors.IsNotFound(infrastructureErr) {
+			return ctrl.Result{}, nil
+		}
+	}
+
+	// Honor the infrastructure object's pause annotation when it exists.
+	if infrastructureErr == nil && annotations.IsPaused(cluster, ociManagedCluster) {
+		r.Recorder.Eventf(controlPlane, corev1.EventTypeNormal, "ClusterPaused", "Cluster is paused")
+		logger.Info("OCIManagedCluster or linked Cluster is marked as paused. Won't reconcile")
 		return ctrl.Result{}, nil
 	}
 
+	// Report a deletion request even when a cleanup prerequisite fails.
+	var helper *v1beta1patch.Helper
+	defer func() {
+		if helper == nil {
+			if err := r.patchControlPlaneDeletionStatus(ctx, controlPlane); err != nil && reterr == nil {
+				reterr = err
+			}
+			return
+		}
+
+		logger.Info("Closing control plane scope")
+		v1beta1conditions.SetSummary(controlPlane)
+		if !controlPlane.GetDeletionTimestamp().IsZero() {
+			setControlPlaneDeletingConditions(controlPlane)
+		} else {
+			v1beta2conditions.Set(controlPlane, metav1.Condition{
+				Type:   clusterv1.DeletingCondition,
+				Status: metav1.ConditionFalse,
+				Reason: clusterv1.NotDeletingReason,
+			})
+			switch {
+			case availability == availabilityPreserved,
+				controlPlane.Status.Initialized && errors.Is(reterr, scope.ErrControlPlaneAvailabilityUnverified):
+				// Keep the previous availability until the control plane and kubeconfig can be checked again.
+			case reterr != nil && availability != availabilityConfirmed:
+				v1beta2conditions.Set(controlPlane, metav1.Condition{
+					Type:    clusterv1.AvailableCondition,
+					Status:  metav1.ConditionFalse,
+					Reason:  infrastructurev1beta2.ReconcileFailedReason,
+					Message: "Please check controller logs for errors",
+				})
+			case !controlPlane.Status.Ready || !controlPlane.Status.Initialized:
+				v1beta2conditions.Set(controlPlane, metav1.Condition{
+					Type:    clusterv1.AvailableCondition,
+					Status:  metav1.ConditionFalse,
+					Reason:  infrastructurev1beta2.ControlPlaneNotInitializedReason,
+					Message: "Waiting for the managed endpoint and kubeconfig",
+				})
+			default:
+				componentConditions := []string{string(infrastructurev1beta2.ControlPlaneReadyCondition)}
+				if err := v1beta2conditions.SetSummaryCondition(controlPlane, controlPlane, clusterv1.AvailableCondition, v1beta2conditions.ForConditionTypes(componentConditions)); err != nil {
+					v1beta2conditions.Set(controlPlane, metav1.Condition{
+						Type:    clusterv1.AvailableCondition,
+						Status:  metav1.ConditionUnknown,
+						Reason:  infrastructurev1beta2.NotReconciledReason,
+						Message: err.Error(),
+					})
+				}
+			}
+		}
+
+		if err := helper.Patch(ctx, controlPlane, v1beta1patch.WithOwnedConditions{
+			Conditions: []clusterv1beta1.ConditionType{clusterv1beta1.ReadyCondition, infrastructurev1beta2.ControlPlaneReadyCondition},
+		}, v1beta1patch.WithOwnedV1Beta2Conditions{
+			Conditions: []string{clusterv1.AvailableCondition, clusterv1.DeletingCondition, string(infrastructurev1beta2.ControlPlaneReadyCondition)},
+		}); err != nil && reterr == nil {
+			reterr = err
+		}
+	}()
+
+	if infrastructureErr != nil {
+		return ctrl.Result{}, nil
+	}
 	if !ociManagedCluster.Status.Ready {
 		logger.Info("Cluster infrastructure is not ready")
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeWarning, "ClusterInfrastructureNotReady", "Cluster infrastructure is not ready")
-		return ctrl.Result{}, nil
-	}
-
-	// Return early if the object or Cluster is paused.
-	if annotations.IsPaused(cluster, ociManagedCluster) {
-		r.Recorder.Eventf(controlPlane, corev1.EventTypeNormal, "ClusterPaused", "Cluster is paused")
-		logger.Info("OCIManagedCluster or linked Cluster is marked as paused. Won't reconcile")
 		return ctrl.Result{}, nil
 	}
 
@@ -134,25 +213,16 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 		return ctrl.Result{}, err
 	}
 
-	helper, err := v1beta1patch.NewHelper(controlPlane, r.Client)
+	helper, err = v1beta1patch.NewHelper(controlPlane, r.Client)
 	if err != nil {
 		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
 	}
-
-	// Always close the scope when exiting this function so we can persist any OCIManagedCluster changes.
-	defer func() {
-		logger.Info("Closing control plane scope")
-		v1beta1conditions.SetSummary(controlPlane)
-
-		if err := helper.Patch(ctx, controlPlane); err != nil && reterr == nil {
-			reterr = err
-		}
-	}()
 
 	var controlPlaneScope *scope.ManagedControlPlaneScope
 
 	controlPlaneScope, err = scope.NewManagedControlPlaneScope(scope.ManagedControlPlaneScopeParams{
 		Client:                 r.Client,
+		APIReader:              r.apiReader,
 		Logger:                 &logger,
 		Cluster:                cluster,
 		OCIClusterAccessor:     clusterAccessor,
@@ -175,12 +245,41 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 	if err != nil {
 		return reconcile.Result{}, errors.Errorf("failed to create scope: %+v", err)
 	} else {
-		return r.reconcile(ctx, controlPlaneScope, controlPlane)
+		return r.reconcile(ctx, controlPlaneScope, controlPlane, &availability)
 	}
 
 }
 
-func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context, controlPlaneScope *scope.ManagedControlPlaneScope, controlPlane *infrastructurev1beta2.OCIManagedControlPlane) (ctrl.Result, error) {
+// patchControlPlaneDeletionStatus reports a deletion request without an initialized OCI client.
+func (r *OCIManagedClusterControlPlaneReconciler) patchControlPlaneDeletionStatus(ctx context.Context, controlPlane *infrastructurev1beta2.OCIManagedControlPlane) error {
+	if controlPlane.GetDeletionTimestamp().IsZero() {
+		return nil
+	}
+	helper, err := v1beta1patch.NewHelper(controlPlane, r.Client)
+	if err != nil {
+		return errors.Wrap(err, "failed to init patch helper")
+	}
+	setControlPlaneDeletingConditions(controlPlane)
+	return helper.Patch(ctx, controlPlane, v1beta1patch.WithOwnedV1Beta2Conditions{
+		Conditions: []string{clusterv1.DeletingCondition, clusterv1.AvailableCondition},
+	})
+}
+
+func setControlPlaneDeletingConditions(controlPlane *infrastructurev1beta2.OCIManagedControlPlane) {
+	v1beta2conditions.Set(controlPlane, metav1.Condition{
+		Type:   clusterv1.DeletingCondition,
+		Status: metav1.ConditionTrue,
+		Reason: clusterv1.DeletingReason,
+	})
+	v1beta2conditions.Set(controlPlane, metav1.Condition{
+		Type:    clusterv1.AvailableCondition,
+		Status:  metav1.ConditionFalse,
+		Reason:  clusterv1.DeletingReason,
+		Message: "Infrastructure is being deleted",
+	})
+}
+
+func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context, controlPlaneScope *scope.ManagedControlPlaneScope, controlPlane *infrastructurev1beta2.OCIManagedControlPlane, availability *controlPlaneAvailability) (ctrl.Result, error) {
 	// If the OCIManagedControlPlane doesn't have our finalizer, add it.
 	controllerutil.AddFinalizer(controlPlane, infrastructurev1beta2.ControlPlaneFinalizer)
 
@@ -195,12 +294,23 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 	case containerengine.ClusterLifecycleStateCreating:
 		controlPlaneScope.Info("Managed control plane is pending")
 		v1beta1conditions.MarkFalse(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition, infrastructurev1beta2.ControlPlaneNotReadyReason, clusterv1beta1.ConditionSeverityInfo, "")
+		v1beta2conditions.Set(controlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: infrastructurev1beta2.ControlPlaneNotReadyReason,
+		})
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	case containerengine.ClusterLifecycleStateUpdating:
+		*availability = availabilityPreserved
 		controlPlaneScope.Info("Managed control plane is updating")
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeNormal, "ControlPlaneUpdating",
 			"Managed control plane is in updating state")
 		v1beta1conditions.MarkTrue(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition)
+		v1beta2conditions.Set(controlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionTrue,
+			Reason: clusterv1.ReadyReason,
+		})
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	case containerengine.ClusterLifecycleStateActive:
 		controlPlaneScope.Info("Managed control plane is active", "endpoints", okeControlPlane.Endpoints)
@@ -220,12 +330,21 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeNormal, "ControlPlaneReady",
 			"Managed control plane is in ready state")
 		v1beta1conditions.MarkTrue(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition)
+		v1beta2conditions.Set(controlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionTrue,
+			Reason: clusterv1.ReadyReason,
+		})
 
 		controlPlaneScope.OCIManagedControlPlane.Status.Ready = true
 		err := controlPlaneScope.ReconcileKubeconfig(ctx, okeControlPlane)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+
+		// The active control plane and its kubeconfig have been confirmed during this reconcile.
+		*availability = availabilityConfirmed
+
 		err = controlPlaneScope.ReconcileBootstrapSecret(ctx, okeControlPlane)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -237,13 +356,17 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 		if isUpdated {
 			return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 		}
-		err = controlPlaneScope.ReconcileAddons(ctx, okeControlPlane)
-		if err != nil {
+		if err := controlPlaneScope.ReconcileAddons(ctx, okeControlPlane); err != nil {
 			return ctrl.Result{}, err
 		}
 		return reconcile.Result{RequeueAfter: 180 * time.Second}, nil
 	default:
 		v1beta1conditions.MarkFalse(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition, infrastructurev1beta2.ControlPlaneProvisionFailedReason, clusterv1beta1.ConditionSeverityError, "")
+		v1beta2conditions.Set(controlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: infrastructurev1beta2.ControlPlaneProvisionFailedReason,
+		})
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeWarning, "ReconcileError",
 			"Managed control plane has invalid lifecycle state %s", okeControlPlane.LifecycleState)
 		return reconcile.Result{}, errors.New(fmt.Sprintf("Control plane has invalid lifecycle state %s", okeControlPlane.LifecycleState))
@@ -252,6 +375,7 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OCIManagedClusterControlPlaneReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, options controller.Options) error {
+	r.apiReader = mgr.GetAPIReader()
 	log := ctrl.LoggerFrom(ctx)
 	ociManagedClusterMapper, err := OCIManagedClusterToOCIManagedControlPlaneMapper(r.Client, log)
 	if err != nil {
@@ -336,6 +460,11 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcileDelete(ctx context.Co
 			controllerutil.RemoveFinalizer(controlPlaneScope.OCIManagedControlPlane, infrastructurev1beta2.ControlPlaneFinalizer)
 			controlPlaneScope.Info("Cluster is not found, may have been deleted")
 			v1beta1conditions.MarkTrue(controlPlaneScope.OCIManagedControlPlane, infrastructurev1beta2.ControlPlaneNotFoundReason)
+			v1beta2conditions.Set(controlPlaneScope.OCIManagedControlPlane, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.ControlPlaneNotFoundReason,
+			})
 			controlPlaneScope.OCIManagedControlPlane.Status.Ready = false
 			return reconcile.Result{}, nil
 		} else {
@@ -355,11 +484,21 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcileDelete(ctx context.Co
 	case containerengine.ClusterLifecycleStateDeleting:
 		controlPlane.Status.Ready = false
 		v1beta1conditions.MarkFalse(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition, infrastructurev1beta2.ControlPlaneDeletionInProgress, clusterv1beta1.ConditionSeverityWarning, "")
+		v1beta2conditions.Set(controlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: infrastructurev1beta2.ControlPlaneDeletionInProgress,
+		})
 		r.Recorder.Eventf(controlPlane, corev1.EventTypeWarning, "DeletionInProgress", "Managed control plane deletion in progress")
 		controlPlaneScope.Info("Managed control plane is deleting")
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	case containerengine.ClusterLifecycleStateDeleted:
 		v1beta1conditions.MarkFalse(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition, infrastructurev1beta2.ControlPlaneDeletedReason, clusterv1beta1.ConditionSeverityWarning, "")
+		v1beta2conditions.Set(controlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: infrastructurev1beta2.ControlPlaneDeletedReason,
+		})
 		controllerutil.RemoveFinalizer(controlPlane, infrastructurev1beta2.ControlPlaneFinalizer)
 		controlPlaneScope.Info("Managed control plane is deleted")
 		return reconcile.Result{}, nil
@@ -369,6 +508,11 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcileDelete(ctx context.Co
 			return ctrl.Result{}, errors.Wrapf(err, "error deleting cluster %s", controlPlaneScope.GetClusterName())
 		}
 		v1beta1conditions.MarkFalse(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition, infrastructurev1beta2.ControlPlaneDeletionInProgress, clusterv1beta1.ConditionSeverityWarning, "")
+		v1beta2conditions.Set(controlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: infrastructurev1beta2.ControlPlaneDeletionInProgress,
+		})
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 }

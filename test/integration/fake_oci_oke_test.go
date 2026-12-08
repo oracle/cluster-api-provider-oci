@@ -117,6 +117,7 @@ const (
 	updateClusterOperation         fakeOKEOperation = "update OKE cluster"
 	deleteClusterOperation         fakeOKEOperation = "delete OKE cluster"
 	createKubeconfigOperation      fakeOKEOperation = "create OKE kubeconfig"
+	getAddonOperation              fakeOKEOperation = "get OKE addon"
 	createNodePoolOperation        fakeOKEOperation = "create OKE node pool"
 	updateNodePoolOperation        fakeOKEOperation = "update OKE node pool"
 	deleteNodePoolOperation        fakeOKEOperation = "delete OKE node pool"
@@ -512,6 +513,15 @@ func (f *fakeContainerEngineClient) CreateKubeconfig(context.Context, oke.Create
 		Content:      io.NopCloser(strings.NewReader(integrationKubeconfig)),
 		OpcRequestId: common.String("request-kubeconfig"),
 	}, nil
+}
+
+func (f *fakeContainerEngineClient) GetAddon(ctx context.Context, request oke.GetAddonRequest) (oke.GetAddonResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.operationFailureLocked(getAddonOperation); err != nil {
+		return oke.GetAddonResponse{}, err
+	}
+	return f.unexpectedContainerEngineClient.GetAddon(ctx, request)
 }
 
 func (f *fakeContainerEngineClient) CreateNodePool(_ context.Context, request oke.CreateNodePoolRequest) (oke.CreateNodePoolResponse, error) {

@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"reflect"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -37,6 +38,7 @@ import (
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/annotations"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -101,9 +103,60 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 
-	var clusterScope scope.ClusterScopeClient
-	var clients scope.OCIClients
-	var clientProvider *scope.ClientProvider
+	helper, err := v1beta1patch.NewHelper(ociCluster, r.Client)
+	if err != nil {
+		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
+	}
+
+	clusterReadyType := string(infrastructurev1beta2.ClusterReadyCondition)
+	previousClusterReady := v1beta2conditions.Get(ociCluster, clusterReadyType).DeepCopy()
+	// Persist conditions set during client initialization as well as during reconciliation.
+	defer func() {
+		logger.Info("Patching cluster status")
+		v1beta1conditions.SetSummary(ociCluster)
+		if !ociCluster.GetDeletionTimestamp().IsZero() {
+			v1beta2conditions.Set(ociCluster, metav1.Condition{
+				Type:   clusterv1.DeletingCondition,
+				Status: metav1.ConditionTrue,
+				Reason: clusterv1.DeletingReason,
+			})
+			v1beta2conditions.Set(ociCluster, metav1.Condition{
+				Type:    clusterv1.ReadyCondition,
+				Status:  metav1.ConditionFalse,
+				Reason:  clusterv1.DeletingReason,
+				Message: "Infrastructure is being deleted",
+			})
+		} else {
+			// Keep the last readiness when an error prevents a new readiness observation.
+			if reterr == nil || !reflect.DeepEqual(previousClusterReady, v1beta2conditions.Get(ociCluster, clusterReadyType)) {
+				if err := v1beta2conditions.SetSummaryCondition(ociCluster, ociCluster, clusterv1.ReadyCondition, v1beta2conditions.ForConditionTypes{clusterReadyType}); err != nil {
+					v1beta2conditions.Set(ociCluster, metav1.Condition{
+						Type:    clusterv1.ReadyCondition,
+						Status:  metav1.ConditionUnknown,
+						Reason:  infrastructurev1beta2.NotReconciledReason,
+						Message: err.Error(),
+					})
+				}
+			}
+			// CAPI reads the modern list as soon as it exists. Keep legacy Ready visible until we can report modern Ready.
+			if v1beta2conditions.Has(ociCluster, clusterv1.ReadyCondition) {
+				v1beta2conditions.Set(ociCluster, metav1.Condition{
+					Type:   clusterv1.DeletingCondition,
+					Status: metav1.ConditionFalse,
+					Reason: clusterv1.NotDeletingReason,
+				})
+			}
+		}
+
+		if err := helper.Patch(ctx, ociCluster, v1beta1patch.WithOwnedConditions{
+			Conditions: []clusterv1beta1.ConditionType{clusterv1beta1.ReadyCondition, infrastructurev1beta2.ClusterReadyCondition},
+		}, v1beta1patch.WithOwnedV1Beta2Conditions{
+			Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrastructurev1beta2.ClusterReadyCondition)},
+		}); err != nil && reterr == nil {
+			reterr = err
+		}
+	}()
+
 	clusterAccessor := scope.OCISelfManagedCluster{
 		OCICluster: ociCluster,
 	}
@@ -111,11 +164,7 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	helper, err := v1beta1patch.NewHelper(ociCluster, r.Client)
-	if err != nil {
-		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
-	}
-	clusterScope, err = scope.NewClusterScope(scope.ClusterScopeParams{
+	clusterScope, err := scope.NewClusterScope(scope.ClusterScopeParams{
 		Client:                    r.Client,
 		Logger:                    &logger,
 		Cluster:                   cluster,
@@ -131,16 +180,6 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		logger.Error(err, "Couldn't create cluster scope")
 		return ctrl.Result{}, err
 	}
-
-	// Always close the scope when exiting this function so we can persist any OCICluster changes.
-	defer func() {
-		logger.Info("Closing cluster scope")
-		v1beta1conditions.SetSummary(ociCluster)
-
-		if err := helper.Patch(ctx, ociCluster); err != nil && reterr == nil {
-			reterr = err
-		}
-	}()
 
 	// Handle deleted clusters
 	if !ociCluster.DeletionTimestamp.IsZero() {
@@ -164,6 +203,11 @@ func (r *OCIClusterReconciler) reconcileComponent(ctx context.Context, cluster *
 		r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err,
 			"failed to reconcile %s", componentName).Error())
 		v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, failReason, clusterv1beta1.ConditionSeverityError, "")
+		v1beta2conditions.Set(cluster, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: failReason,
+		})
 		return errors.Wrapf(err, "failed to reconcile %s for OCICluster %s/%s", componentName, cluster.Namespace,
 			cluster.Name)
 	}
@@ -275,6 +319,11 @@ func (r *OCIClusterReconciler) reconcile(ctx context.Context, logger logr.Logger
 	}
 
 	v1beta1conditions.MarkTrue(cluster, infrastructurev1beta2.ClusterReadyCondition)
+	v1beta2conditions.Set(cluster, metav1.Condition{
+		Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+		Status: metav1.ConditionTrue,
+		Reason: clusterv1.ReadyReason,
+	})
 	cluster.Status.Ready = true
 	return ctrl.Result{}, nil
 }
@@ -367,6 +416,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete Api Server Loadbalancer").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.APIServerLoadBalancerFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.APIServerLoadBalancerFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete apiserver LB for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 	} else {
@@ -380,6 +434,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete DRG RPC attachment").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.DRGRPCAttachmentReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.DRGRPCAttachmentReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete DRG RPC Attachment  for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -387,6 +446,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete DRG VCN attachment").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.DRGVCNAttachmentReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.DRGVCNAttachmentReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete DRG VCN Attachment  for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -394,6 +458,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete Network Security Group").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.NSGReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.NSGReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete Network Security Groups for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -401,6 +470,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete Subnet").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.SubnetReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.SubnetReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete subnet for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -408,6 +482,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete Route Table").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.RouteTableReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.RouteTableReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete RouteTables for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -415,6 +494,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete Security Lists").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.SecurityListReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.SecurityListReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete SecurityLists for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -422,6 +506,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete Service Gateway").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.ServiceGatewayReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.ServiceGatewayReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete ServiceGateway for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -429,6 +518,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete NAT Gateway").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.NatGatewayReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.NatGatewayReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete NatGateway for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -436,6 +530,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete Internet Gateway").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.InternetGatewayReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.InternetGatewayReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete InternetGateway for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -443,6 +542,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete VCN").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.VcnReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.VcnReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete VCN for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 
@@ -450,6 +554,11 @@ func (r *OCIClusterReconciler) reconcileDelete(ctx context.Context, logger logr.
 		if err != nil {
 			r.Recorder.Event(cluster, corev1.EventTypeWarning, "ReconcileError", errors.Wrapf(err, "failed to delete DRG").Error())
 			v1beta1conditions.MarkFalse(cluster, infrastructurev1beta2.ClusterReadyCondition, infrastructurev1beta2.DrgReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+			v1beta2conditions.Set(cluster, metav1.Condition{
+				Type:   string(infrastructurev1beta2.ClusterReadyCondition),
+				Status: metav1.ConditionFalse,
+				Reason: infrastructurev1beta2.DrgReconciliationFailedReason,
+			})
 			return ctrl.Result{}, errors.Wrapf(err, "failed to delete DRG for OCICluster %s/%s", cluster.Namespace, cluster.Name)
 		}
 

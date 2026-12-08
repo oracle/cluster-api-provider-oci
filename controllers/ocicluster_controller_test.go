@@ -23,10 +23,18 @@ import (
 	"github.com/golang/mock/gomock"
 	. "github.com/onsi/gomega"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	mock_scope "github.com/oracle/cluster-api-provider-oci/cloud/scope/mocks"
+	"github.com/oracle/cluster-api-provider-oci/cloud/services/identity/mock_identity"
+	"github.com/oracle/cluster-api-provider-oci/cloud/services/loadbalancer/mock_lb"
+	"github.com/oracle/cluster-api-provider-oci/cloud/services/vcn/mock_vcn"
 	"github.com/oracle/oci-go-sdk/v65/common"
+	"github.com/oracle/oci-go-sdk/v65/core"
+	"github.com/oracle/oci-go-sdk/v65/identity"
+	"github.com/oracle/oci-go-sdk/v65/loadbalancer"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,8 +42,10 @@ import (
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -86,7 +96,7 @@ func TestOCIClusterReconciler_Reconcile(t *testing.T) {
 			defer teardown(t, g)
 			setup(t, g)
 
-			client := fake.NewClientBuilder().WithObjects(tc.objects...).Build()
+			client := fake.NewClientBuilder().WithObjects(tc.objects...).WithStatusSubresource(tc.objects...).Build()
 			r = OCIClusterReconciler{
 				Client:   client,
 				Scheme:   runtime.NewScheme(),
@@ -108,6 +118,170 @@ func TestOCIClusterReconciler_Reconcile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOCIClusterReconciler_RepeatedErrorsDoNotChangeStatus(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	mockCtrl := gomock.NewController(t)
+	vcnClient := mock_vcn.NewMockClient(mockCtrl)
+	identityClient := mock_identity.NewMockClient(mockCtrl)
+	identityClient.EXPECT().ListRegions(gomock.Any()).Return(identity.ListRegionsResponse{
+		Items: []identity.Region{{Name: common.String(scope.MockTestRegion), Key: common.String("LXN")}},
+	}, nil).Times(2)
+	clientProvider, err := scope.MockNewClientProvider(scope.MockOCIClients{
+		VCNClient: vcnClient, IdentityClient: identityClient,
+	})
+	g.Expect(err).NotTo(HaveOccurred())
+	ociCluster := getOCIClusterWithOwner()
+	ociCluster.Spec.Region = scope.MockTestRegion
+	ociCluster.Spec.NetworkSpec.Vcn.ID = common.String("existing-vcn")
+	kubeClient := fake.NewClientBuilder().WithObjects(getCluster(), ociCluster).
+		WithStatusSubresource(ociCluster).Build()
+	r := &OCIClusterReconciler{
+		Client: kubeClient, ClientProvider: clientProvider, Region: scope.MockTestRegion,
+		Recorder: record.NewFakeRecorder(20),
+	}
+	key := client.ObjectKeyFromObject(ociCluster)
+	var resourceVersion string
+	for _, requestID := range []string{"first-request", "second-request"} {
+		ociError := errors.Errorf("NotAuthorizedOrNotFound: Opc request id: %s", requestID)
+		vcnClient.EXPECT().GetVcn(gomock.Any(), core.GetVcnRequest{
+			VcnId: common.String("existing-vcn"),
+		}).Return(core.GetVcnResponse{}, ociError)
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		g.Expect(errors.Is(err, ociError)).To(BeTrue(), "the full error must still be returned for logging and backoff")
+		g.Expect(err.Error()).To(ContainSubstring(requestID))
+		stored := &infrastructurev1beta2.OCICluster{}
+		g.Expect(kubeClient.Get(ctx, key, stored)).To(Succeed())
+		condition := v1beta2conditions.Get(stored, clusterv1.ReadyCondition)
+		g.Expect(condition).NotTo(BeNil())
+		g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(condition.Reason).To(Equal("IssuesReported"))
+		g.Expect(condition.Message).NotTo(ContainSubstring(requestID))
+		g.Expect(v1beta2conditions.Get(stored, string(infrastructurev1beta2.ClusterReadyCondition)).Reason).To(Equal(infrastructurev1beta2.VcnReconciliationFailedReason))
+		g.Expect(v1beta1conditions.IsFalse(stored, infrastructurev1beta2.ClusterReadyCondition)).To(BeTrue())
+		if resourceVersion != "" {
+			g.Expect(stored.ResourceVersion).To(Equal(resourceVersion), "an equivalent failure must not trigger another object update")
+		}
+		resourceVersion = stored.ResourceVersion
+	}
+}
+
+func TestClusterIdentityNamespaceLookupErrorPreservesReadiness(t *testing.T) {
+	type clusterWithConditions interface {
+		client.Object
+		v1beta1conditions.Setter
+		v1beta2conditions.Setter
+	}
+	ctx := context.Background()
+	selfManaged := getOCIClusterWithOwner()
+	managed := getOCIManagedClusterWithOwner()
+	ref := &corev1.ObjectReference{Name: "identity"}
+	selfManaged.Spec.IdentityRef = ref
+	managed.Spec.IdentityRef = ref
+	selfManaged.Status.Ready = true
+	managed.Status.Ready = true
+	for _, tc := range []struct {
+		kind       string
+		object     clusterWithConditions
+		legacyOnly bool
+	}{
+		{kind: "OCICluster", object: selfManaged},
+		{kind: "OCIManagedCluster", object: managed},
+		{kind: "OCICluster", object: selfManaged.DeepCopy(), legacyOnly: true},
+		{kind: "OCIManagedCluster", object: managed.DeepCopy(), legacyOnly: true},
+	} {
+		name := tc.kind
+		if tc.legacyOnly {
+			name += "/legacy not ready"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			owner := getCluster()
+			owner.Spec.InfrastructureRef.Kind = tc.kind
+			owner.Spec.InfrastructureRef.Name = tc.object.GetName()
+			identity := &infrastructurev1beta2.OCIClusterIdentity{
+				ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: tc.object.GetNamespace()},
+				Spec: infrastructurev1beta2.OCIClusterIdentitySpec{
+					AllowedNamespaces: &infrastructurev1beta2.AllowedNamespaces{
+						Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "workload"}},
+					},
+				},
+			}
+			for _, conditionType := range []clusterv1beta1.ConditionType{infrastructurev1beta2.ClusterReadyCondition, clusterv1beta1.ReadyCondition} {
+				if tc.legacyOnly {
+					v1beta1conditions.MarkFalse(tc.object, conditionType, infrastructurev1beta2.VcnReconciliationFailedReason, clusterv1beta1.ConditionSeverityError, "")
+					continue
+				}
+				v1beta1conditions.MarkTrue(tc.object, conditionType)
+				v1beta2conditions.Set(tc.object, metav1.Condition{Type: string(conditionType), Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason})
+			}
+			lookupErr := apierrors.NewTimeoutError("temporary error listing namespaces", 1)
+			kubeClient := fake.NewClientBuilder().WithObjects(owner, tc.object, identity).
+				WithStatusSubresource(tc.object).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
+					g.Expect(list).To(BeAssignableToTypeOf(&corev1.NamespaceList{}))
+					return lookupErr
+				},
+			}).Build()
+			recorder := record.NewFakeRecorder(10)
+			key := client.ObjectKeyFromObject(tc.object)
+			req := reconcile.Request{NamespacedName: key}
+			var err error
+			switch tc.object.(type) {
+			case *infrastructurev1beta2.OCICluster:
+				_, err = (&OCIClusterReconciler{Client: kubeClient, Recorder: recorder}).Reconcile(ctx, req)
+			case *infrastructurev1beta2.OCIManagedCluster:
+				_, err = (&OCIManagedClusterReconciler{Client: kubeClient, Recorder: recorder}).Reconcile(ctx, req)
+			}
+			g.Expect(kubeClient.Get(ctx, key, tc.object)).To(Succeed())
+			if tc.legacyOnly {
+				g.Expect(v1beta1conditions.IsFalse(tc.object, clusterv1beta1.ReadyCondition)).To(BeTrue())
+				g.Expect(tc.object.GetV1Beta2Conditions()).To(BeEmpty(), "a partial modern list hides legacy Ready from CAPI")
+			} else {
+				g.Expect(v1beta2conditions.IsTrue(tc.object, clusterv1.ReadyCondition)).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(tc.object, clusterv1beta1.ReadyCondition)).To(BeTrue())
+			}
+			g.Expect(errors.Is(err, lookupErr)).To(BeTrue(), "the original lookup error must reach the reconciler")
+		})
+	}
+}
+
+func TestOCIClusterReconciler_QueuedDeletionContinuesAfterExternalAnnotation(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	infra := getOCIClusterWithOwner()
+	infra.Finalizers = []string{infrastructurev1beta2.ClusterFinalizer}
+	infra.Spec.NetworkSpec.SkipNetworkManagement = true
+	infra.Spec.NetworkSpec.APIServerLB.LoadBalancerType = infrastructurev1beta2.LoadBalancerTypeLB
+	cluster := getCluster()
+	cluster.Spec.InfrastructureRef.Kind = "OCICluster"
+	cluster.Spec.InfrastructureRef.Name = infra.Name
+	kubeClient := fake.NewClientBuilder().WithObjects(cluster, infra).WithStatusSubresource(infra).Build()
+	lbClient := mock_lb.NewMockLoadBalancerClient(gomock.NewController(t))
+	lookupErr := errors.New("temporary OCI load balancer lookup failure")
+	gomock.InOrder(
+		lbClient.EXPECT().ListLoadBalancers(gomock.Any(), gomock.Any()).Return(loadbalancer.ListLoadBalancersResponse{}, lookupErr),
+		lbClient.EXPECT().ListLoadBalancers(gomock.Any(), gomock.Any()).Return(loadbalancer.ListLoadBalancersResponse{}, nil),
+	)
+	provider, err := scope.MockNewClientProvider(scope.MockOCIClients{LoadBalancerClient: lbClient})
+	g.Expect(err).NotTo(HaveOccurred())
+	r := &OCIClusterReconciler{Client: kubeClient, ClientProvider: provider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10)}
+	key := client.ObjectKeyFromObject(infra)
+	req := reconcile.Request{NamespacedName: key}
+
+	g.Expect(kubeClient.Delete(ctx, infra)).To(Succeed())
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(errors.Is(err, lookupErr)).To(BeTrue())
+
+	g.Expect(kubeClient.Get(ctx, key, infra)).To(Succeed())
+	before := infra.DeepCopy()
+	infra.Annotations = map[string]string{clusterv1.ManagedByAnnotation: "external"}
+	g.Expect(kubeClient.Patch(ctx, infra, client.MergeFrom(before))).To(Succeed())
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(apierrors.IsNotFound(kubeClient.Get(ctx, key, infra))).To(BeTrue())
 }
 
 func TestOCIClusterReconciler_reconcile(t *testing.T) {

@@ -46,6 +46,7 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/annotations"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -142,7 +143,11 @@ func (m *MachinePoolScope) setBootstrapDataHashAnnotation(h string) {
 
 // PatchObject persists the cluster configuration and status.
 func (m *MachinePoolScope) PatchObject(ctx context.Context) error {
-	return m.patchHelper.Patch(ctx, m.OCIMachinePool)
+	return m.patchHelper.Patch(ctx, m.OCIMachinePool, v1beta1patch.WithOwnedConditions{
+		Conditions: []clusterv1beta1.ConditionType{clusterv1beta1.ReadyCondition, infrav2exp.LaunchTemplateReadyCondition, infrav2exp.InstancePoolReadyCondition},
+	}, v1beta1patch.WithOwnedV1Beta2Conditions{
+		Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrav2exp.LaunchTemplateReadyCondition), string(infrav2exp.InstancePoolReadyCondition), infrav2exp.MachinePoolMachinesReadyCondition},
+	})
 }
 
 // Close closes the current scope persisting the cluster configuration and status.
@@ -257,17 +262,21 @@ func (m *MachinePoolScope) ListMachinePoolInstances(ctx context.Context) ([]core
 	return instanceSummaries, nil
 }
 
-// SetListandSetMachinePoolInstances retrieves a machine pools instances and sets them in the ProviderIDList
-func (m *MachinePoolScope) SetListandSetMachinePoolInstances(ctx context.Context) ([]infrav2exp.OCIMachinePoolMachine, error) {
+// SetListandSetMachinePoolInstances returns eligible members and the IDs of members confirmed unavailable.
+func (m *MachinePoolScope) SetListandSetMachinePoolInstances(ctx context.Context) ([]infrav2exp.OCIMachinePoolMachine, []string, error) {
 	poolInstanceSummaries, err := m.ListMachinePoolInstances(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	machines := make([]infrav2exp.OCIMachinePoolMachine, 0)
+	var unavailableMemberOCIDs []string
 
 	for _, instance := range poolInstanceSummaries {
 		// deleted nodes should not be considered
 		if strings.EqualFold(*instance.State, "TERMINATED") {
+			if instance.Id != nil {
+				unavailableMemberOCIDs = append(unavailableMemberOCIDs, *instance.Id)
+			}
 			continue
 		}
 		ready := false
@@ -289,7 +298,7 @@ func (m *MachinePoolScope) SetListandSetMachinePoolInstances(ctx context.Context
 			},
 		})
 	}
-	return machines, nil
+	return machines, unavailableMemberOCIDs, nil
 }
 
 // GetBootstrapData returns the bootstrap data from the secret in the Machine's bootstrap.dataSecretName.
@@ -699,6 +708,12 @@ func (m *MachinePoolScope) createInstanceConfiguration(
 	resp, err := m.ComputeManagementClient.CreateInstanceConfiguration(ctx, req)
 	if err != nil {
 		v1beta1conditions.MarkFalse(m.OCIMachinePool, infrav2exp.LaunchTemplateReadyCondition, infrav2exp.LaunchTemplateCreateFailedReason, clusterv1beta1.ConditionSeverityError, "%s", err.Error())
+		v1beta2conditions.Set(m.OCIMachinePool, metav1.Condition{
+			Type:    string(infrav2exp.LaunchTemplateReadyCondition),
+			Status:  metav1.ConditionFalse,
+			Reason:  infrav2exp.LaunchTemplateCreateFailedReason,
+			Message: "Please check controller logs for errors",
+		})
 		m.Info("failed to create instance configuration")
 		return err
 	}
@@ -750,6 +765,12 @@ func (m *MachinePoolScope) getLaunchInstanceDetails(instanceConfigurationSpec in
 	shapeConfig, err := m.buildInstanceConfigurationShapeConfig()
 	if err != nil {
 		v1beta1conditions.MarkFalse(m.OCIMachinePool, infrav2exp.LaunchTemplateReadyCondition, infrav2exp.LaunchTemplateCreateFailedReason, clusterv1beta1.ConditionSeverityError, "%s", err.Error())
+		v1beta2conditions.Set(m.OCIMachinePool, metav1.Condition{
+			Type:    string(infrav2exp.LaunchTemplateReadyCondition),
+			Status:  metav1.ConditionFalse,
+			Reason:  infrav2exp.LaunchTemplateCreateFailedReason,
+			Message: "Please check controller logs for errors",
+		})
 		m.Info("failed to create instance configuration due to shape config")
 		return nil, err
 	}

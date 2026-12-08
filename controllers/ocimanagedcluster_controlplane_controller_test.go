@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -32,8 +33,10 @@ import (
 	"github.com/oracle/oci-go-sdk/v65/common"
 	oke "github.com/oracle/oci-go-sdk/v65/containerengine"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
@@ -41,10 +44,198 @@ import (
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
+
+func TestControlPlaneLookupErrorPreservesAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status metav1.ConditionStatus
+	}{
+		{name: "previously available", status: metav1.ConditionTrue},
+		{name: "previously unavailable", status: metav1.ConditionFalse},
+		{name: "legacy status only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			cluster := getCluster()
+			controlPlane := getOCIManagedControlPlane()
+			controlPlane.Status.Ready = true
+			controlPlane.Status.Initialized = true
+			v1beta1conditions.MarkTrue(controlPlane, infrastructurev1beta2.ControlPlaneReadyCondition)
+			v1beta1conditions.SetSummary(controlPlane)
+			if tc.status != "" {
+				v1beta2conditions.Set(controlPlane, metav1.Condition{
+					Type:   clusterv1.AvailableCondition,
+					Status: tc.status,
+					Reason: "PreviousObservation",
+				})
+			}
+			infra := &infrastructurev1beta2.OCIManagedCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: cluster.Spec.InfrastructureRef.Name, Namespace: cluster.Namespace},
+				Status:     infrastructurev1beta2.OCIManagedClusterStatus{Ready: true},
+			}
+			kubeClient := fake.NewClientBuilder().WithObjects(cluster, infra, controlPlane).WithStatusSubresource(controlPlane).Build()
+			okeClient := mock_containerengine.NewMockClient(gomock.NewController(t))
+			okeClient.EXPECT().GetCluster(gomock.Any(), oke.GetClusterRequest{ClusterId: controlPlane.Spec.ID}).
+				Return(oke.GetClusterResponse{}, context.DeadlineExceeded)
+			provider, err := scope.MockNewClientProvider(scope.MockOCIClients{ContainerEngineClient: okeClient})
+			g.Expect(err).NotTo(HaveOccurred())
+			r := &OCIManagedClusterControlPlaneReconciler{
+				Client: kubeClient, ClientProvider: provider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10),
+			}
+			key := client.ObjectKeyFromObject(controlPlane)
+			before := v1beta2conditions.Get(controlPlane, clusterv1.AvailableCondition)
+
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			g.Expect(err).To(MatchError(context.DeadlineExceeded))
+			stored := &infrastructurev1beta2.OCIManagedControlPlane{}
+			g.Expect(kubeClient.Get(ctx, key, stored)).To(Succeed())
+			g.Expect(v1beta2conditions.Get(stored, clusterv1.AvailableCondition)).To(Equal(before))
+			g.Expect(stored.Status.Ready).To(BeTrue())
+			g.Expect(stored.Status.Initialized).To(BeTrue())
+		})
+	}
+}
+
+func TestControlPlaneKubeconfigErrorAvailability(t *testing.T) {
+	secretResource := schema.GroupResource{Resource: "secrets"}
+	missingSecret := apierrors.NewNotFound(secretResource, "test-cluster-kubeconfig")
+	writeConflict := apierrors.NewConflict(secretResource, "test-cluster-kubeconfig", errors.New("concurrent write"))
+	for _, tc := range []struct {
+		name          string
+		readError     error
+		liveReadError error
+		createError   error
+		tokenError    error
+		writeError    error
+		secretMissing bool
+		invalid       bool
+		preserve      bool
+	}{
+		{name: "read timeout", readError: apierrors.NewTimeoutError("reading kubeconfig", 1), preserve: true},
+		{name: "cache misses an existing Secret and refresh conflicts", readError: missingSecret, writeError: writeConflict, preserve: true},
+		{name: "live lookup times out after cache miss", readError: missingSecret, liveReadError: apierrors.NewTimeoutError("reading kubeconfig directly", 1), preserve: true},
+		{name: "confirmed missing Secret and OCI creation times out", readError: missingSecret, secretMissing: true, createError: context.DeadlineExceeded},
+		{name: "Secret appears after the live lookup", readError: missingSecret, liveReadError: missingSecret, preserve: true},
+		{name: "token refresh timeout", tokenError: context.DeadlineExceeded, preserve: true},
+		{name: "update conflict", writeError: writeConflict, preserve: true},
+		{name: "secret removed before update", writeError: missingSecret},
+		{name: "invalid kubeconfig data", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			cluster := getCluster()
+			controlPlane := getOCIManagedControlPlane()
+			controlPlane.Status.Ready = true
+			controlPlane.Status.Initialized = true
+			v1beta2conditions.Set(controlPlane, metav1.Condition{
+				Type: clusterv1.AvailableCondition, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason,
+			})
+			infra := &infrastructurev1beta2.OCIManagedCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: cluster.Spec.InfrastructureRef.Name, Namespace: cluster.Namespace},
+				Status:     infrastructurev1beta2.OCIManagedClusterStatus{Ready: true},
+			}
+			const endpoint = "control.example.test"
+			const user = "test-cluster-capi-admin"
+			data, err := clientcmd.Write(api.Config{
+				Clusters:       map[string]*api.Cluster{"test": {Server: "https://" + endpoint + ":6443"}},
+				Contexts:       map[string]*api.Context{"test": {Cluster: "test", AuthInfo: user}},
+				CurrentContext: "test",
+				AuthInfos:      map[string]*api.AuthInfo{user: {Token: "original-token"}},
+			})
+			g.Expect(err).NotTo(HaveOccurred())
+			if tc.invalid {
+				data = []byte("invalid: [")
+			}
+			kubeconfig := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + "-kubeconfig", Namespace: cluster.Namespace},
+				Data:       map[string][]byte{"value": data},
+			}
+			kubeconfigKey := client.ObjectKeyFromObject(kubeconfig)
+			builder := fake.NewClientBuilder().WithObjects(cluster, infra, controlPlane).WithStatusSubresource(controlPlane)
+			if !tc.secretMissing {
+				builder.WithObjects(kubeconfig)
+			}
+			liveClient := builder.Build()
+			var didLiveRead bool
+			apiReader := interceptor.NewClient(liveClient, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					g.Expect(key).To(Equal(kubeconfigKey))
+					didLiveRead = true
+					if tc.liveReadError != nil {
+						return tc.liveReadError
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+			kubeClient := interceptor.NewClient(liveClient, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if tc.readError != nil && key == kubeconfigKey {
+						return tc.readError
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if tc.writeError != nil && client.ObjectKeyFromObject(obj) == kubeconfigKey {
+						return tc.writeError
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			})
+			mocks := gomock.NewController(t)
+			okeClient := mock_containerengine.NewMockClient(mocks)
+			okeClient.EXPECT().GetCluster(gomock.Any(), oke.GetClusterRequest{ClusterId: controlPlane.Spec.ID}).
+				Return(oke.GetClusterResponse{Cluster: oke.Cluster{
+					Id: controlPlane.Spec.ID, Name: common.String(cluster.Name), LifecycleState: oke.ClusterLifecycleStateActive,
+					Endpoints: &oke.ClusterEndpoints{PrivateEndpoint: common.String(endpoint)},
+				}}, nil)
+			baseClient := mock_base.NewMockBaseClient(mocks)
+			cacheMiss := apierrors.IsNotFound(tc.readError)
+			createSecret := cacheMiss && (tc.secretMissing || apierrors.IsNotFound(tc.liveReadError))
+			if createSecret {
+				okeClient.EXPECT().CreateKubeconfig(gomock.Any(), oke.CreateKubeconfigRequest{ClusterId: controlPlane.Spec.ID}).
+					Return(oke.CreateKubeconfigResponse{Content: io.NopCloser(strings.NewReader(string(data)))}, tc.createError)
+			}
+			refreshSecret := tc.readError == nil || (cacheMiss && !tc.secretMissing && tc.liveReadError == nil)
+			if !tc.invalid && (refreshSecret || (createSecret && tc.createError == nil)) {
+				baseClient.EXPECT().GenerateToken(gomock.Any(), *controlPlane.Spec.ID).Return("new-token", tc.tokenError)
+			}
+			provider, err := scope.MockNewClientProvider(scope.MockOCIClients{ContainerEngineClient: okeClient, BaseClient: baseClient})
+			g.Expect(err).NotTo(HaveOccurred())
+			r := &OCIManagedClusterControlPlaneReconciler{
+				Client: kubeClient, apiReader: apiReader, ClientProvider: provider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10),
+			}
+			key := client.ObjectKeyFromObject(controlPlane)
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			g.Expect(didLiveRead).To(Equal(cacheMiss))
+			switch {
+			case tc.invalid:
+				g.Expect(err).To(MatchError(ContainSubstring("failed to convert kubeconfig Secret")))
+			case createSecret && tc.createError == nil:
+				g.Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "the API must reject creating a second kubeconfig Secret")
+			default:
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(errors.Is(err, tc.readError) || errors.Is(err, tc.liveReadError) ||
+					errors.Is(err, tc.createError) || errors.Is(err, tc.tokenError) || errors.Is(err, tc.writeError)).To(BeTrue())
+			}
+			stored := &infrastructurev1beta2.OCIManagedControlPlane{}
+			g.Expect(kubeClient.Get(ctx, key, stored)).To(Succeed())
+			if tc.preserve {
+				g.Expect(v1beta2conditions.Get(stored, clusterv1.AvailableCondition)).
+					To(Equal(v1beta2conditions.Get(controlPlane, clusterv1.AvailableCondition)))
+			} else {
+				g.Expect(v1beta2conditions.IsFalse(stored, clusterv1.AvailableCondition)).To(BeTrue())
+			}
+		})
+	}
+}
 
 func TestControlPlaneReconciliation(t *testing.T) {
 	var (
@@ -124,7 +315,7 @@ func TestControlPlaneReconciliation(t *testing.T) {
 			defer teardown(t, g)
 			setup(t, g)
 
-			client := fake.NewClientBuilder().WithObjects(tc.objects...).Build()
+			client := fake.NewClientBuilder().WithObjects(tc.objects...).WithStatusSubresource(tc.objects...).Build()
 			r = OCIManagedClusterControlPlaneReconciler{
 				Client:         client,
 				Scheme:         runtime.NewScheme(),
@@ -150,6 +341,98 @@ func TestControlPlaneReconciliation(t *testing.T) {
 			}
 			if tc.eventNotExpected != "" {
 				g.Eventually(recorder.Events).ShouldNot(Receive(ContainSubstring(tc.eventNotExpected)))
+			}
+		})
+	}
+}
+
+func TestControlPlanePublishesDeletionWhenInfrastructureBlocksCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		infrastructureExists   bool
+		pauseCluster           bool
+		pauseControlPlane      bool
+		pauseInfrastructure    bool
+		identityDenied         bool
+		skipDelete             bool
+		wantDeletionConditions bool
+	}{
+		{name: "missing infrastructure", wantDeletionConditions: true},
+		{name: "unready infrastructure", infrastructureExists: true, wantDeletionConditions: true},
+		{name: "infrastructure identity access revoked", infrastructureExists: true, identityDenied: true, wantDeletionConditions: true},
+		{name: "identity access revoked without deletion", infrastructureExists: true, identityDenied: true, skipDelete: true},
+		{name: "paused Cluster", pauseCluster: true},
+		{name: "paused control plane", pauseControlPlane: true},
+		{name: "paused unready infrastructure", infrastructureExists: true, pauseInfrastructure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			cluster := getCluster()
+			cluster.Spec.InfrastructureRef.Kind = "OCIManagedCluster"
+			if tc.pauseCluster {
+				cluster.Spec.Paused = common.Bool(true)
+			}
+			controlPlane := getOCIManagedControlPlane()
+			controlPlane.Finalizers = []string{infrastructurev1beta2.ControlPlaneFinalizer}
+			if tc.pauseControlPlane {
+				controlPlane.Annotations = map[string]string{clusterv1.PausedAnnotation: ""}
+			}
+			controlPlane.Status.Ready = true
+			controlPlane.Status.Initialized = true
+			v1beta1conditions.MarkTrue(controlPlane, clusterv1beta1.ReadyCondition)
+			v1beta2conditions.Set(controlPlane, metav1.Condition{
+				Type: clusterv1.AvailableCondition, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason,
+			})
+			v1beta2conditions.Set(controlPlane, metav1.Condition{
+				Type: clusterv1.DeletingCondition, Status: metav1.ConditionFalse, Reason: clusterv1.NotDeletingReason,
+			})
+			objects := []client.Object{cluster, controlPlane}
+			if tc.infrastructureExists {
+				infra := &infrastructurev1beta2.OCIManagedCluster{
+					ObjectMeta: metav1.ObjectMeta{Name: cluster.Spec.InfrastructureRef.Name, Namespace: cluster.Namespace},
+				}
+				if tc.pauseInfrastructure {
+					infra.Annotations = map[string]string{clusterv1.PausedAnnotation: ""}
+				}
+				if tc.identityDenied {
+					// Provisioning history survives revoking the identity's namespace grant.
+					infra.Status.Ready = true
+					identity := &infrastructurev1beta2.OCIClusterIdentity{
+						ObjectMeta: metav1.ObjectMeta{Name: "denied", Namespace: cluster.Namespace},
+					}
+					infra.Spec.IdentityRef = &corev1.ObjectReference{Name: identity.Name}
+					objects = append(objects, identity)
+				}
+				objects = append(objects, infra)
+			}
+			kubeClient := fake.NewClientBuilder().WithObjects(objects...).WithStatusSubresource(controlPlane).Build()
+			if !tc.skipDelete {
+				g.Expect(kubeClient.Delete(ctx, controlPlane)).To(Succeed())
+			}
+			reconciler := &OCIManagedClusterControlPlaneReconciler{Client: kubeClient, Recorder: record.NewFakeRecorder(10)}
+			key := client.ObjectKeyFromObject(controlPlane)
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			if tc.identityDenied {
+				g.Expect(err).To(MatchError("OCIClusterIdentity list of allowed namespaces doesn't include current cluster namespace " + cluster.Namespace))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+
+			stored := &infrastructurev1beta2.OCIManagedControlPlane{}
+			g.Expect(kubeClient.Get(ctx, key, stored)).To(Succeed())
+			g.Expect(stored.DeletionTimestamp.IsZero()).To(Equal(tc.skipDelete))
+			g.Expect(stored.Finalizers).To(ConsistOf(infrastructurev1beta2.ControlPlaneFinalizer))
+			g.Expect(stored.Status.Ready).To(BeTrue())
+			g.Expect(stored.Status.Initialized).To(BeTrue())
+			g.Expect(v1beta1conditions.IsTrue(stored, clusterv1beta1.ReadyCondition)).To(BeTrue())
+			if tc.wantDeletionConditions {
+				g.Expect(v1beta2conditions.IsTrue(stored, clusterv1.DeletingCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsFalse(stored, clusterv1.AvailableCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.Get(stored, clusterv1.AvailableCondition).Reason).To(Equal(clusterv1.DeletingReason))
+			} else {
+				g.Expect(v1beta2conditions.IsFalse(stored, clusterv1.DeletingCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsTrue(stored, clusterv1.AvailableCondition)).To(BeTrue())
 			}
 		})
 	}
@@ -455,7 +738,7 @@ func TestControlPlaneReconciliationFunction(t *testing.T) {
 			setup(t, g)
 			tc.testSpecificSetup(ms, okeClient)
 			ctx := context.Background()
-			_, err := r.reconcile(ctx, ms, ociManagedControlPlane)
+			_, err := r.reconcile(ctx, ms, ociManagedControlPlane, new(controlPlaneAvailability))
 			if tc.errorExpected {
 				g.Expect(err).To(Not(BeNil()))
 			} else {
@@ -493,6 +776,11 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		okeClient = mock_containerengine.NewMockClient(mockCtrl)
 		baseClient = mock_base.NewMockBaseClient(mockCtrl)
 		ociManagedControlPlane = getOCIManagedControlPlane()
+		v1beta2conditions.Set(ociManagedControlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+			Status: metav1.ConditionTrue,
+			Reason: clusterv1.ReadyReason,
+		})
 		ociCluster := getOCIManagedClusterWithOwner()
 		ociClusterAccess := scope.OCIManagedCluster{
 			OCIManagedCluster: ociCluster,
@@ -525,6 +813,7 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		conditionAssertion      []conditionAssertion
 		testSpecificSetup       func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient)
 		expectedFailureMessages []string
+		expectNotFound          bool
 	}{
 		{
 			name:               "control plane to be deleted",
@@ -549,6 +838,7 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		},
 		{
 			name:               "control plane not found",
+			expectNotFound:     true,
 			errorExpected:      false,
 			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneNotFoundReason, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
@@ -602,6 +892,13 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 			tc.testSpecificSetup(ms, okeClient)
 			ctx := context.Background()
 			_, err := r.reconcileDelete(ctx, ms, ociManagedControlPlane)
+			if tc.expectNotFound {
+				condition := v1beta2conditions.Get(ociManagedControlPlane, string(infrastructurev1beta2.ControlPlaneReadyCondition))
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(condition.Reason).To(Equal(infrastructurev1beta2.ControlPlaneNotFoundReason))
+				g.Expect(v1beta2conditions.Get(ociManagedControlPlane, infrastructurev1beta2.ControlPlaneNotFoundReason)).To(BeNil())
+			}
 			if len(tc.conditionAssertion) > 0 {
 				expectControlPlaneConditions(g, ociManagedControlPlane, tc.conditionAssertion)
 			}

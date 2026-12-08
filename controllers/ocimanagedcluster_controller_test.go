@@ -23,10 +23,14 @@ import (
 	"github.com/golang/mock/gomock"
 	. "github.com/onsi/gomega"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	mock_scope "github.com/oracle/cluster-api-provider-oci/cloud/scope/mocks"
+	"github.com/oracle/cluster-api-provider-oci/cloud/services/identity/mock_identity"
 	"github.com/oracle/oci-go-sdk/v65/common"
+	"github.com/oracle/oci-go-sdk/v65/identity"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,6 +38,7 @@ import (
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -82,7 +87,7 @@ func TestOCIManagedClusterReconciler_Reconcile(t *testing.T) {
 			defer teardown(t, g)
 			setup(t, g)
 
-			client := fake.NewClientBuilder().WithObjects(tc.objects...).Build()
+			client := fake.NewClientBuilder().WithObjects(tc.objects...).WithStatusSubresource(tc.objects...).Build()
 			r = OCIManagedClusterReconciler{
 				Client:   client,
 				Scheme:   runtime.NewScheme(),
@@ -102,6 +107,51 @@ func TestOCIManagedClusterReconciler_Reconcile(t *testing.T) {
 			if tc.expectedEvent != "" {
 				g.Eventually(recorder.Events).Should(Receive(ContainSubstring(tc.expectedEvent)))
 			}
+		})
+	}
+}
+
+func TestOCIManagedClusterReconciler_RegionLookupErrorPreservesReadiness(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		modernReady bool
+	}{
+		{name: "legacy readiness only"},
+		{name: "modern readiness", modernReady: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			infra := getOCIManagedClusterWithOwner()
+			infra.Spec.NetworkSpec.SkipNetworkManagement = true
+			infra.Status.Ready = true
+			v1beta1conditions.MarkTrue(infra, infrastructurev1beta2.ClusterReadyCondition)
+			v1beta1conditions.SetSummary(infra)
+			if test.modernReady {
+				for _, kind := range []string{string(infrastructurev1beta2.ClusterReadyCondition), clusterv1.ReadyCondition} {
+					v1beta2conditions.Set(infra, metav1.Condition{Type: kind, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason})
+				}
+			}
+			cluster := getCluster()
+			cluster.Spec.InfrastructureRef.Kind = "OCIManagedCluster"
+			cluster.Spec.InfrastructureRef.Name = infra.Name
+			kubeClient := fake.NewClientBuilder().WithObjects(cluster, infra).WithStatusSubresource(infra).Build()
+			identityClient := mock_identity.NewMockClient(gomock.NewController(t))
+			lookupErr := errors.New("temporary OCI region lookup failure")
+			identityClient.EXPECT().ListRegions(gomock.Any()).Return(identity.ListRegionsResponse{}, lookupErr)
+			provider, err := scope.MockNewClientProvider(scope.MockOCIClients{IdentityClient: identityClient})
+			g.Expect(err).NotTo(HaveOccurred())
+			r := &OCIManagedClusterReconciler{Client: kubeClient, ClientProvider: provider, Region: scope.MockTestRegion, Recorder: record.NewFakeRecorder(10)}
+			key := client.ObjectKeyFromObject(infra)
+			before := v1beta2conditions.Get(infra, clusterv1.ReadyCondition)
+
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			g.Expect(errors.Is(err, lookupErr)).To(BeTrue())
+			stored := &infrastructurev1beta2.OCIManagedCluster{}
+			g.Expect(kubeClient.Get(ctx, key, stored)).To(Succeed())
+			g.Expect(stored.Status.Ready).To(BeTrue())
+			g.Expect(v1beta1conditions.IsTrue(stored, clusterv1beta1.ReadyCondition)).To(BeTrue())
+			g.Expect(v1beta2conditions.Get(stored, clusterv1.ReadyCondition)).To(Equal(before))
 		})
 	}
 }
@@ -696,4 +746,30 @@ func getOCIManagedClusterWithOwner() *infrastructurev1beta2.OCIManagedCluster {
 		},
 	}
 	return ociCluster
+}
+
+func TestExternallyManagedClusterCanFinishExistingDeletion(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	infra := getOCIManagedClusterWithOwner()
+	infra.Annotations = map[string]string{clusterv1.ManagedByAnnotation: "external"}
+	infra.Finalizers = []string{infrastructurev1beta2.ManagedClusterFinalizer}
+	infra.Spec.NetworkSpec.SkipNetworkManagement = true
+	cluster := getCluster()
+	cluster.Spec.InfrastructureRef.Kind = "OCIManagedCluster"
+	cluster.Spec.InfrastructureRef.Name = infra.Name
+	kubeClient := fake.NewClientBuilder().WithObjects(cluster, infra).WithStatusSubresource(infra).Build()
+	g.Expect(kubeClient.Delete(ctx, infra)).To(Succeed())
+	identityClient := mock_identity.NewMockClient(gomock.NewController(t))
+	identityClient.EXPECT().ListRegions(gomock.Any()).Return(identity.ListRegionsResponse{
+		Items: []identity.Region{{Name: common.String(scope.MockTestRegion), Key: common.String("LXN")}},
+	}, nil).AnyTimes()
+	provider, err := scope.MockNewClientProvider(scope.MockOCIClients{IdentityClient: identityClient})
+	g.Expect(err).NotTo(HaveOccurred())
+	r := &OCIManagedClusterReconciler{Client: kubeClient, Recorder: record.NewFakeRecorder(10), ClientProvider: provider, Region: scope.MockTestRegion}
+	key := client.ObjectKeyFromObject(infra)
+	_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	g.Expect(err).NotTo(HaveOccurred())
+	stored := &infrastructurev1beta2.OCIManagedCluster{}
+	g.Expect(apierrors.IsNotFound(kubeClient.Get(ctx, key, stored))).To(BeTrue(), "cluster should be gone after CAPOCI removes its finalizer")
 }

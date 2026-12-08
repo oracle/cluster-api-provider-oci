@@ -23,8 +23,12 @@ import (
 	infrav2exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
 	"github.com/pkg/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/util/annotations"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -59,8 +63,34 @@ func (r *OCIMachinePoolMachineReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 	helper, err := v1beta1patch.NewHelper(ociMachinePoolMachine, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	defer func() {
-		if err := helper.Patch(ctx, ociMachinePoolMachine); err != nil && reterr == nil {
+		if !annotations.HasPaused(ociMachinePoolMachine) {
+			if !ociMachinePoolMachine.GetDeletionTimestamp().IsZero() {
+				v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
+					Type:   clusterv1.DeletingCondition,
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.DeletingReason,
+				})
+				v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
+					Type:    clusterv1.ReadyCondition,
+					Status:  metav1.ConditionFalse,
+					Reason:  clusterv1.DeletingReason,
+					Message: "Infrastructure is being deleted",
+				})
+			} else {
+				v1beta2conditions.Set(ociMachinePoolMachine, metav1.Condition{
+					Type:   clusterv1.DeletingCondition,
+					Status: metav1.ConditionFalse,
+					Reason: clusterv1.NotDeletingReason,
+				})
+			}
+		}
+		if err := helper.Patch(ctx, ociMachinePoolMachine, v1beta1patch.WithOwnedV1Beta2Conditions{
+			Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition},
+		}); err != nil && reterr == nil {
 			reterr = err
 		}
 	}()
