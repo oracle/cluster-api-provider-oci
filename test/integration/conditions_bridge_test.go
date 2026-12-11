@@ -174,11 +174,15 @@ func TestConditionsBridgeAPI(t *testing.T) {
 				}
 				g.Expect(standardConditions).To(ContainElements(modern[0], other))
 				if version == "v1beta1" {
-					var snapshot map[string]interface{}
-					g.Expect(json.Unmarshal([]byte(stored.GetAnnotations()[utilconversion.DataAnnotation]), &snapshot)).To(Succeed())
-					_, found, err := unstructured.NestedFieldNoCopy(snapshot, "status", "v1beta2")
-					g.Expect(err).NotTo(HaveOccurred())
-					g.Expect(found).To(BeFalse(), "the typed status already carries the modern conditions")
+					if raw, exists := stored.GetAnnotations()[utilconversion.DataAnnotation]; exists {
+						var snapshot map[string]interface{}
+						g.Expect(json.Unmarshal([]byte(raw), &snapshot)).To(Succeed())
+						for _, key := range []string{"v1beta2", "conditions"} {
+							_, found, err := unstructured.NestedFieldNoCopy(snapshot, "status", key)
+							g.Expect(err).NotTo(HaveOccurred())
+							g.Expect(found).To(BeFalse(), "typed status already carries the conditions")
+						}
+					}
 				}
 			}
 		})

@@ -249,6 +249,10 @@ type OCIMachinePoolStatus struct {
 
 // OCIMachinePoolV1Beta2Status groups the standard conditions used during the CAPI v1beta2 contract transition.
 type OCIMachinePoolV1Beta2Status struct {
+	// Initialization retains completed initialization independently of current health.
+	// +optional
+	Initialization *PoolInitializationStatus `json:"initialization,omitempty"`
+
 	// Conditions represents the observations of the resource's current state.
 	// +optional
 	// +listType=map

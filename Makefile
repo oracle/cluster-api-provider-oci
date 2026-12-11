@@ -142,6 +142,7 @@ manifests: $(CONTROLLER_GEN) ## Generate WebhookConfiguration, ClusterRole and C
 generate: $(CONTROLLER_GEN) $(CONVERSION_GEN) ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./api/..." paths="./exp/api/..."
 	$(CONVERSION_GEN) \
+		--extra-peer-dirs=github.com/oracle/cluster-api-provider-oci/api/v1beta2 \
 		--extra-peer-dirs=sigs.k8s.io/cluster-api/api/core/v1beta1 \
 		--output-file=zz_generated.conversion.go \
 		--go-header-file=hack/boilerplate.go.txt \
@@ -152,6 +153,15 @@ generate: $(CONTROLLER_GEN) $(CONVERSION_GEN) ## Generate code containing DeepCo
 		--output-file=zz_generated.conversion.go \
 		--go-header-file=hack/boilerplate.go.txt \
 		./exp/api/v1beta1
+	$(CONVERSION_GEN) \
+		--output-file=zz_generated.conversion.go \
+		--go-header-file=hack/boilerplate.go.txt \
+		./api/v1beta2
+	$(CONVERSION_GEN) \
+		--extra-peer-dirs=github.com/oracle/cluster-api-provider-oci/api/v1beta2 \
+		--output-file=zz_generated.conversion.go \
+		--go-header-file=hack/boilerplate.go.txt \
+		./exp/api/v1beta2
 
 fmt: ## Run go fmt against code.
 	go fmt ./...
@@ -179,7 +189,7 @@ test-unit: ## Run unit tests
 	go tool cover -html=coverage_filtered.out -o coverage.html
 
 .PHONY: test-integration
-test-integration: setup-envtest ## Run integration tests against a local API server
+test-integration: setup-envtest $(KUSTOMIZE) ## Run integration tests against a local API server
 	KUBEBUILDER_ASSETS="$(KUBEBUILDER_ASSETS)" go test -count=1 -tags=integration ./test/integration $(TEST_ARGS)
 
 ##@ Build

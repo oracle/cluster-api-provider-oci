@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	next "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
@@ -36,7 +37,7 @@ type conditionBridgeObject interface {
 
 type conditionBridgeHub interface {
 	conditionBridgeObject
-	conversion.Hub
+	conversion.Convertible
 }
 
 type conditionBridgeSpoke interface {
@@ -48,14 +49,15 @@ type conditionBridgeFixture struct {
 	name  string
 	hub   func() conditionBridgeHub
 	spoke func() conditionBridgeSpoke
+	next  func() conversion.Hub
 }
 
 func conditionBridgeFixtures() []conditionBridgeFixture {
 	return []conditionBridgeFixture{
-		{"OCICluster", func() conditionBridgeHub { return &v1beta2.OCICluster{} }, func() conditionBridgeSpoke { return &OCICluster{} }},
-		{"OCIMachine", func() conditionBridgeHub { return &v1beta2.OCIMachine{} }, func() conditionBridgeSpoke { return &OCIMachine{} }},
-		{"OCIManagedCluster", func() conditionBridgeHub { return &v1beta2.OCIManagedCluster{} }, func() conditionBridgeSpoke { return &OCIManagedCluster{} }},
-		{"OCIManagedControlPlane", func() conditionBridgeHub { return &v1beta2.OCIManagedControlPlane{} }, func() conditionBridgeSpoke { return &OCIManagedControlPlane{} }},
+		{"OCICluster", func() conditionBridgeHub { return &v1beta2.OCICluster{} }, func() conditionBridgeSpoke { return &OCICluster{} }, func() conversion.Hub { return &next.OCICluster{} }},
+		{"OCIMachine", func() conditionBridgeHub { return &v1beta2.OCIMachine{} }, func() conditionBridgeSpoke { return &OCIMachine{} }, func() conversion.Hub { return &next.OCIMachine{} }},
+		{"OCIManagedCluster", func() conditionBridgeHub { return &v1beta2.OCIManagedCluster{} }, func() conditionBridgeSpoke { return &OCIManagedCluster{} }, func() conversion.Hub { return &next.OCIManagedCluster{} }},
+		{"OCIManagedControlPlane", func() conditionBridgeHub { return &v1beta2.OCIManagedControlPlane{} }, func() conditionBridgeSpoke { return &OCIManagedControlPlane{} }, func() conversion.Hub { return &next.OCIManagedControlPlane{} }},
 	}
 }
 
@@ -103,7 +105,7 @@ func TestV1Beta2ConditionsConversion(t *testing.T) {
 					hub.SetV1Beta2Conditions(conditionBridgeConditions())
 				}
 				wantStatus := conditionBridgeStatus(t, hub)
-				if err := spoke.ConvertFrom(hub); err != nil {
+				if err := fixture.down(spoke, hub); err != nil {
 					t.Fatal(err)
 				}
 				if got := conditionBridgeStatus(t, spoke); !reflect.DeepEqual(got, wantStatus) {
@@ -121,7 +123,7 @@ func TestV1Beta2ConditionsConversion(t *testing.T) {
 				}
 				wantStatus = conditionBridgeStatus(t, spoke)
 				restoredHub := fixture.hub()
-				if err := spoke.ConvertTo(restoredHub); err != nil {
+				if err := fixture.up(spoke, restoredHub); err != nil {
 					t.Fatal(err)
 				}
 				if got := conditionBridgeStatus(t, restoredHub); !reflect.DeepEqual(got, wantStatus) {
@@ -139,11 +141,11 @@ func TestV1Beta2ConditionsConversion(t *testing.T) {
 				}
 				wantStatus = conditionBridgeStatus(t, freshSpoke)
 				freshHub := fixture.hub()
-				if err := freshSpoke.ConvertTo(freshHub); err != nil {
+				if err := fixture.up(freshSpoke, freshHub); err != nil {
 					t.Fatal(err)
 				}
 				restoredSpoke := fixture.spoke()
-				if err := restoredSpoke.ConvertFrom(freshHub); err != nil {
+				if err := fixture.down(restoredSpoke, freshHub); err != nil {
 					t.Fatal(err)
 				}
 				if got := conditionBridgeStatus(t, restoredSpoke); !reflect.DeepEqual(got, wantStatus) {
@@ -163,7 +165,7 @@ func conditionBridgeConditions() []metav1.Condition {
 
 func setConditionBridgeLegacyStatus(t *testing.T, object runtime.Object) {
 	t.Helper()
-	data := []byte(`{"metadata":{"uid":"existing-object"},"status":{"ready":true,"initialized":true,"conditions":[{"type":"LegacyReady","status":"False","severity":"Warning","lastTransitionTime":"2026-11-11T00:00:00Z","reason":"LegacyReason","message":"legacy diagnostics"}]}}`)
+	data := []byte(`{"metadata":{"uid":"existing-object"},"status":{"v1beta2":{"initialization":{"provisioned":true,"controlPlaneInitialized":true}},"ready":true,"initialized":true,"conditions":[{"type":"LegacyReady","status":"False","severity":"Warning","lastTransitionTime":"2026-11-11T00:00:00Z","reason":"LegacyReason","message":"legacy diagnostics"}]}}`)
 	if err := json.Unmarshal(data, object); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +181,17 @@ func conditionBridgeStatus(t *testing.T, object runtime.Object) map[string]inter
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	return decoded["status"].(map[string]interface{})
+	status := decoded["status"].(map[string]interface{})
+	// The v1 control plane projects empty add-on observations explicitly.
+	// This comparison checks the condition and initialization bridge.
+	if _, ok := object.(*OCIManagedControlPlane); ok {
+		if bridge, ok := status["v1beta2"].(map[string]interface{}); ok {
+			if addons, ok := bridge["addonStatus"].(map[string]interface{}); ok && len(addons) == 0 {
+				delete(bridge, "addonStatus")
+			}
+		}
+	}
+	return status
 }
 
 func conditionBridgeLegacyStatus(t *testing.T, object runtime.Object) map[string]interface{} {
@@ -187,4 +199,19 @@ func conditionBridgeLegacyStatus(t *testing.T, object runtime.Object) map[string
 	status := conditionBridgeStatus(t, object)
 	delete(status, "v1beta2")
 	return status
+}
+
+func (f conditionBridgeFixture) down(spoke conditionBridgeSpoke, old conditionBridgeHub) error {
+	hub := f.next()
+	if err := old.ConvertTo(hub); err != nil {
+		return err
+	}
+	return spoke.ConvertFrom(hub)
+}
+func (f conditionBridgeFixture) up(spoke conditionBridgeSpoke, old conditionBridgeHub) error {
+	hub := f.next()
+	if err := spoke.ConvertTo(hub); err != nil {
+		return err
+	}
+	return old.ConvertFrom(hub)
 }

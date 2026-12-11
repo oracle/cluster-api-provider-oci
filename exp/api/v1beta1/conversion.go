@@ -18,26 +18,26 @@ package v1beta1
 
 import (
 	infrastructurev1beta1 "github.com/oracle/cluster-api-provider-oci/api/v1beta1"
-	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
-	"github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
+	"github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	"k8s.io/apimachinery/pkg/conversion"
 )
 
-// Convert_v1beta1_NetworkSpec_To_v1beta2_NetworkSpec converts v1beta1 NetworkSpec to v1beta2 NetworkSpec
-func Convert_v1beta1_NetworkSpec_To_v1beta2_NetworkSpec(in *infrastructurev1beta1.NetworkSpec, out *infrastructurev1beta2.NetworkSpec, s conversion.Scope) error {
-	return infrastructurev1beta1.Convert_v1beta1_NetworkSpec_To_v1beta2_NetworkSpec(in, out, s)
+// Convert_v1beta1_NetworkSpec_To_v1beta3_NetworkSpec converts v1beta1 NetworkSpec to v1beta3 NetworkSpec
+func Convert_v1beta1_NetworkSpec_To_v1beta3_NetworkSpec(in *infrastructurev1beta1.NetworkSpec, out *infrastructurev1beta3.NetworkSpec, s conversion.Scope) error {
+	return infrastructurev1beta1.Convert_v1beta1_NetworkSpec_To_v1beta3_NetworkSpec(in, out, s)
 }
 
-// Convert_v1beta2_NetworkSpec_To_v1beta1_NetworkSpec converts v1beta2 NetworkSpec to v1beta1 NetworkSpec
-func Convert_v1beta2_NetworkSpec_To_v1beta1_NetworkSpec(in *infrastructurev1beta2.NetworkSpec, out *infrastructurev1beta1.NetworkSpec, s conversion.Scope) error {
-	return infrastructurev1beta1.Convert_v1beta2_NetworkSpec_To_v1beta1_NetworkSpec(in, out, s)
+// Convert_v1beta3_NetworkSpec_To_v1beta1_NetworkSpec converts v1beta3 NetworkSpec to v1beta1 NetworkSpec
+func Convert_v1beta3_NetworkSpec_To_v1beta1_NetworkSpec(in *infrastructurev1beta3.NetworkSpec, out *infrastructurev1beta1.NetworkSpec, s conversion.Scope) error {
+	return infrastructurev1beta1.Convert_v1beta3_NetworkSpec_To_v1beta1_NetworkSpec(in, out, s)
 }
 
-// Convert_v1beta2_NetworkDetails_To_v1beta1_NetworkDetails converts v1beta2 NetworkDetails to v1beta1 NetworkDetails
-func Convert_v1beta2_NetworkDetails_To_v1beta1_NetworkDetails(in *infrastructurev1beta2.NetworkDetails, out *infrastructurev1beta1.NetworkDetails, s conversion.Scope) error {
-	return infrastructurev1beta1.Convert_v1beta2_NetworkDetails_To_v1beta1_NetworkDetails(in, out, s)
+// Convert_v1beta3_NetworkDetails_To_v1beta1_NetworkDetails converts v1beta3 NetworkDetails to v1beta1 NetworkDetails
+func Convert_v1beta3_NetworkDetails_To_v1beta1_NetworkDetails(in *infrastructurev1beta3.NetworkDetails, out *infrastructurev1beta1.NetworkDetails, s conversion.Scope) error {
+	return infrastructurev1beta1.Convert_v1beta3_NetworkDetails_To_v1beta1_NetworkDetails(in, out, s)
 }
 
-func Convert_v1beta2_OCIManagedMachinePoolSpec_To_v1beta1_OCIManagedMachinePoolSpec(in *v1beta2.OCIManagedMachinePoolSpec, out *OCIManagedMachinePoolSpec, s conversion.Scope) error {
-	return autoConvert_v1beta2_OCIManagedMachinePoolSpec_To_v1beta1_OCIManagedMachinePoolSpec(in, out, s)
+func Convert_v1beta3_OCIManagedMachinePoolSpec_To_v1beta1_OCIManagedMachinePoolSpec(in *v1beta3.OCIManagedMachinePoolSpec, out *OCIManagedMachinePoolSpec, s conversion.Scope) error {
+	return autoConvert_v1beta3_OCIManagedMachinePoolSpec_To_v1beta1_OCIManagedMachinePoolSpec(in, out, s)
 }

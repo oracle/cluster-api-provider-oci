@@ -151,6 +151,7 @@ type OCIMachineSpec struct {
 }
 
 // OCIMachineStatus defines the observed state of OCIMachine.
+// +k8s:conversion-gen=false
 type OCIMachineStatus struct {
 	// INSERT ADDITIONAL STATUS FIELD - define observed state of machine
 
@@ -192,6 +193,10 @@ type OCIMachineStatus struct {
 
 // OCIMachineV1Beta2Status groups the standard conditions used during the CAPI v1beta2 contract transition.
 type OCIMachineV1Beta2Status struct {
+	// Initialization retains completed initialization independently of current health.
+	// +optional
+	Initialization *ResourceInitializationStatus `json:"initialization,omitempty"`
+
 	// Conditions represents the observations of the resource's current state.
 	// +optional
 	// +listType=map

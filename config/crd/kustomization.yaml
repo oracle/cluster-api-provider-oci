@@ -32,7 +32,6 @@ patchesStrategicMerge:
 - patches/webhook_in_ocimanagedclusters.yaml
 - patches/webhook_in_ocimanagedcontrolplanes.yaml
 - patches/webhook_in_ocimanagedmachinepools.yaml
-- patches/webhook_in_ocimanagedcontrolplanes.yaml
 - patches/webhook_in_ociclusteridentities.yaml
 - patches/webhook_in_ocivirtualmachinepools.yaml
 - patches/webhook_in_ocimachinepoolmachines.yaml
@@ -47,7 +46,6 @@ patchesStrategicMerge:
 - patches/cainjection_in_ocimanagedclusters.yaml
 - patches/cainjection_in_ocimanagedcontrolplanes.yaml
 - patches/cainjection_in_ocimanagedmachinepools.yaml
-- patches/cainjection_in_ocimanagedcontrolplanes.yaml
 - patches/cainjection_in_ociclusteridentities.yaml
 - patches/cainjection_in_ocivirtualmachinepools.yaml
 - patches/cainjection_in_ocimachinepoolmachines.yaml

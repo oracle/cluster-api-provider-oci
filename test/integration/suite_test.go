@@ -19,8 +19,10 @@ limitations under the License.
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,16 +32,20 @@ import (
 
 	infrastructurev1beta1 "github.com/oracle/cluster-api-provider-oci/api/v1beta1"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	"github.com/oracle/cluster-api-provider-oci/controllers"
 	expv1beta1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta1"
 	expv1beta2 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	expv1beta3 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	expcontrollers "github.com/oracle/cluster-api-provider-oci/exp/controllers"
 	testenv "github.com/oracle/cluster-api-provider-oci/internal/test/envtest"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	k8sversion "k8s.io/apimachinery/pkg/version"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2"
@@ -83,10 +89,15 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	capociCRDs, err := renderedCAPOCICRDs(repositoryRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load CAPOCI CRDs: %v\n", err)
+		os.Exit(1)
+	}
 	testEnvironment, err = testenv.Start(testContext, testenv.Options{
 		Scheme: integrationScheme(),
+		CRDs:   capociCRDs,
 		CRDDirectoryPaths: []string{
-			filepath.Join(repositoryRoot, "config", "crd", "bases"),
 			filepath.Join(capiModuleDirectory, "core", "config", "crd", "bases"),
 		},
 		WebhookManifestPaths: []string{
@@ -107,15 +118,41 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+func renderedCAPOCICRDs(repositoryRoot string) ([]*apiextensionsv1.CustomResourceDefinition, error) {
+	command := exec.Command(filepath.Join(repositoryRoot, "hack", "tools", "bin", "kustomize"), "build", filepath.Join(repositoryRoot, "config", "default"))
+	rendered, err := command.Output()
+	if err != nil {
+		return nil, fmt.Errorf("render CAPOCI configuration (run make kustomize): %w", err)
+	}
+	decoder := yamlutil.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
+	var definitions []*apiextensionsv1.CustomResourceDefinition
+	for {
+		crd := &apiextensionsv1.CustomResourceDefinition{}
+		err := decoder.Decode(crd)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode CAPOCI configuration: %w", err)
+		}
+		if crd.Kind == "CustomResourceDefinition" {
+			definitions = append(definitions, crd)
+		}
+	}
+	return definitions, nil
+}
+
 func integrationScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(infrastructurev1beta1.AddToScheme(scheme))
 	utilruntime.Must(infrastructurev1beta2.AddToScheme(scheme))
+	utilruntime.Must(infrastructurev1beta3.AddToScheme(scheme))
 	utilruntime.Must(clusterv1beta1.AddToScheme(scheme))
 	utilruntime.Must(clusterv1.AddToScheme(scheme))
 	utilruntime.Must(expv1beta1.AddToScheme(scheme))
 	utilruntime.Must(expv1beta2.AddToScheme(scheme))
+	utilruntime.Must(expv1beta3.AddToScheme(scheme))
 	return scheme
 }
 
@@ -301,9 +338,7 @@ func apiVersionForContract(ctx context.Context, reader client.Reader, gk schema.
 		}
 	}
 
-	// The integration environment installs generated CRD bases directly, before
-	// Kustomize adds CAPOCI's effective contract labels. Fall back to the served
-	// versions in those bases so CAPI reference conversion can run in envtest.
+	// For CRDs without contract labels, use their served versions.
 	if len(versions) == 0 {
 		crdVersions, found, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
 		if err != nil {

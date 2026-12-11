@@ -19,22 +19,22 @@ package v1beta1
 import (
 	"testing"
 
-	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/apitesting/fuzzer"
 	"k8s.io/apimachinery/pkg/conversion"
 
 	. "github.com/onsi/gomega"
 	"github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	next "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	runtimeserializer "k8s.io/apimachinery/pkg/runtime/serializer"
-	"sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
 	"sigs.k8s.io/randfill"
 )
 
 func fuzzFuncs(_ runtimeserializer.CodecFactory) []interface{} {
-	return []interface{}{
+	return append([]interface{}{
 		OCIMachineFuzzer,
 		OCIMachineHubFuzzer,
 		OCIMachineTemplateFuzzer,
@@ -42,7 +42,7 @@ func fuzzFuncs(_ runtimeserializer.CodecFactory) []interface{} {
 		OCIClusterFuzzer,
 		OCIClusterTemplateFuzzer,
 		OCIManagedClusterFuzzer,
-	}
+	}, bridgeFuzzers()...)
 }
 
 func OCIMachineFuzzer(obj *OCIMachine, c randfill.Continue) {
@@ -103,12 +103,12 @@ func OCIMachineTemplateFuzzer(obj *OCIMachineTemplate, c randfill.Continue) {
 	obj.Spec.Template.Spec.ExtendedMetadata = nil
 }
 
-func OCIMachineHubFuzzer(obj *v1beta2.OCIMachine, c randfill.Continue) {
+func OCIMachineHubFuzzer(obj *next.OCIMachine, c randfill.Continue) {
 	c.FillNoCustom(obj)
 	obj.Spec.ExtendedMetadata = nil
 }
 
-func OCIMachineTemplateHubFuzzer(obj *v1beta2.OCIMachineTemplate, c randfill.Continue) {
+func OCIMachineTemplateHubFuzzer(obj *next.OCIMachineTemplate, c randfill.Continue) {
 	c.FillNoCustom(obj)
 	obj.Spec.Template.Spec.ExtendedMetadata = nil
 }
@@ -140,31 +140,32 @@ func TestFuzzyConversion(t *testing.T) {
 	scheme := runtime.NewScheme()
 	g.Expect(AddToScheme(scheme)).To(Succeed())
 	g.Expect(v1beta2.AddToScheme(scheme)).To(Succeed())
+	g.Expect(next.AddToScheme(scheme)).To(Succeed())
 
 	t.Run("for OCICluster", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCICluster{},
+		Hub:         &next.OCICluster{},
 		Spoke:       &OCICluster{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
 
 	t.Run("for OCIClusterTemplate", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCIClusterTemplate{},
+		Hub:         &next.OCIClusterTemplate{},
 		Spoke:       &OCIClusterTemplate{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
 
 	t.Run("for OCIMachine", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCIMachine{},
+		Hub:         &next.OCIMachine{},
 		Spoke:       &OCIMachine{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
 
 	t.Run("for OCIMachineTemplate", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCIMachineTemplate{},
+		Hub:         &next.OCIMachineTemplate{},
 		Spoke:       &OCIMachineTemplate{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
@@ -178,24 +179,24 @@ func TestFuzzyConversion(t *testing.T) {
 
 	t.Run("for OCIManagedControlPlane", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCIManagedControlPlane{},
+		Hub:         &next.OCIManagedControlPlane{},
 		Spoke:       &OCIManagedControlPlane{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
 
 	t.Run("for OCIManagedCluster", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCIManagedCluster{},
+		Hub:         &next.OCIManagedCluster{},
 		Spoke:       &OCIManagedCluster{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
 
 }
 
-func TestConvert_v1beta1_VCN_To_v1beta2_VCN(t *testing.T) {
+func TestConvert_v1beta1_VCN_To_v1beta3_VCN(t *testing.T) {
 	type args struct {
 		in  *VCN
-		out *v1beta2.VCN
+		out *next.VCN
 		s   conversion.Scope
 	}
 
@@ -215,7 +216,7 @@ func TestConvert_v1beta1_VCN_To_v1beta2_VCN(t *testing.T) {
 					CIDR: "10.0.0.0/16",
 					Name: "test-vcn",
 				},
-				out: &v1beta2.VCN{},
+				out: &next.VCN{},
 				s:   nil, // assuming Scope is not used in this test
 			},
 			wantErr: false,
@@ -226,7 +227,7 @@ func TestConvert_v1beta1_VCN_To_v1beta2_VCN(t *testing.T) {
 				in: &VCN{
 					ID: &id,
 				},
-				out: &v1beta2.VCN{},
+				out: &next.VCN{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -234,16 +235,16 @@ func TestConvert_v1beta1_VCN_To_v1beta2_VCN(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta1_VCN_To_v1beta2_VCN(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta1_VCN_To_v1beta2_VCN() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta1_VCN_To_v1beta3_VCN(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta1_VCN_To_v1beta3_VCN() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta2_VCN_To_v1beta1_VCN(t *testing.T) {
+func TestConvert_v1beta3_VCN_To_v1beta1_VCN(t *testing.T) {
 	type args struct {
-		in  *v1beta2.VCN
+		in  *next.VCN
 		out *VCN
 		s   conversion.Scope
 	}
@@ -259,7 +260,7 @@ func TestConvert_v1beta2_VCN_To_v1beta1_VCN(t *testing.T) {
 		{
 			name: "normal conversion",
 			args: args{
-				in: &v1beta2.VCN{
+				in: &next.VCN{
 					ID:   &id,           // keep pointer for ID
 					CIDR: "10.0.0.0/16", // plain string
 					Name: "test-vcn",    // plain string
@@ -272,7 +273,7 @@ func TestConvert_v1beta2_VCN_To_v1beta1_VCN(t *testing.T) {
 		{
 			name: "partial input",
 			args: args{
-				in: &v1beta2.VCN{
+				in: &next.VCN{
 					ID: &id, // pointer
 				},
 				out: &VCN{},
@@ -283,17 +284,17 @@ func TestConvert_v1beta2_VCN_To_v1beta1_VCN(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta2_VCN_To_v1beta1_VCN(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta2_VCN_To_v1beta1_VCN() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta3_VCN_To_v1beta1_VCN(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta3_VCN_To_v1beta1_VCN() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(t *testing.T) {
+func TestConvert_v1beta1_OCIClusterStatus_To_v1beta3_OCIClusterStatus(t *testing.T) {
 	type args struct {
 		in  *OCIClusterStatus
-		out *v1beta2.OCIClusterStatus
+		out *next.OCIClusterStatus
 		s   conversion.Scope
 	}
 
@@ -314,7 +315,7 @@ func TestConvert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(t *testing
 						},
 					},
 				},
-				out: &v1beta2.OCIClusterStatus{},
+				out: &next.OCIClusterStatus{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -325,7 +326,7 @@ func TestConvert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(t *testing
 				in: &OCIClusterStatus{
 					Ready: true,
 				},
-				out: &v1beta2.OCIClusterStatus{},
+				out: &next.OCIClusterStatus{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -334,7 +335,7 @@ func TestConvert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(t *testing
 			name: "empty input",
 			args: args{
 				in:  &OCIClusterStatus{},
-				out: &v1beta2.OCIClusterStatus{},
+				out: &next.OCIClusterStatus{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -342,16 +343,16 @@ func TestConvert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(t *testing
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta1_OCIClusterStatus_To_v1beta3_OCIClusterStatus(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta1_OCIClusterStatus_To_v1beta3_OCIClusterStatus() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(t *testing.T) {
+func TestConvert_v1beta3_OCIClusterSpec_To_v1beta1_OCIClusterSpec(t *testing.T) {
 	type args struct {
-		in  *v1beta2.OCIClusterSpec
+		in  *next.OCIClusterSpec
 		out *OCIClusterSpec
 		s   conversion.Scope
 	}
@@ -364,9 +365,9 @@ func TestConvert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(t *testing.T) 
 		{
 			name: "normal conversion",
 			args: args{
-				in: &v1beta2.OCIClusterSpec{
+				in: &next.OCIClusterSpec{
 					Region: "us-phoenix-1",
-					AvailabilityDomains: map[string]v1beta2.OCIAvailabilityDomain{
+					AvailabilityDomains: map[string]next.OCIAvailabilityDomain{
 						"AD-1": {
 							Name:         "Uocm:PHX-AD-1",
 							FaultDomains: []string{"FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3"},
@@ -381,7 +382,7 @@ func TestConvert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(t *testing.T) 
 		{
 			name: "partial input",
 			args: args{
-				in: &v1beta2.OCIClusterSpec{
+				in: &next.OCIClusterSpec{
 					Region: "us-phoenix-1",
 				},
 				out: &OCIClusterSpec{},
@@ -392,7 +393,7 @@ func TestConvert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(t *testing.T) 
 		{
 			name: "empty input",
 			args: args{
-				in:  &v1beta2.OCIClusterSpec{},
+				in:  &next.OCIClusterSpec{},
 				out: &OCIClusterSpec{},
 				s:   nil,
 			},
@@ -401,17 +402,17 @@ func TestConvert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(t *testing.T) 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta3_OCIClusterSpec_To_v1beta1_OCIClusterSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta3_OCIClusterSpec_To_v1beta1_OCIClusterSpec() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleForNSG(t *testing.T) {
+func TestConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta3_EgressSecurityRuleForNSG(t *testing.T) {
 	type args struct {
 		in  *EgressSecurityRuleForNSG
-		out *v1beta2.EgressSecurityRuleForNSG
+		out *next.EgressSecurityRuleForNSG
 		s   conversion.Scope
 	}
 
@@ -438,7 +439,7 @@ func TestConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleF
 						IsStateless:     &stateless,
 					},
 				},
-				out: &v1beta2.EgressSecurityRuleForNSG{},
+				out: &next.EgressSecurityRuleForNSG{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -451,7 +452,7 @@ func TestConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleF
 						Destination: &destination,
 					},
 				},
-				out: &v1beta2.EgressSecurityRuleForNSG{},
+				out: &next.EgressSecurityRuleForNSG{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -460,7 +461,7 @@ func TestConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleF
 			name: "empty input",
 			args: args{
 				in:  &EgressSecurityRuleForNSG{},
-				out: &v1beta2.EgressSecurityRuleForNSG{},
+				out: &next.EgressSecurityRuleForNSG{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -468,17 +469,17 @@ func TestConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleF
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleForNSG(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleForNSG() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta3_EgressSecurityRuleForNSG(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta3_EgressSecurityRuleForNSG() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRuleForNSG(t *testing.T) {
+func TestConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta3_IngressSecurityRuleForNSG(t *testing.T) {
 	type args struct {
 		in  *IngressSecurityRuleForNSG
-		out *v1beta2.IngressSecurityRuleForNSG
+		out *next.IngressSecurityRuleForNSG
 		s   conversion.Scope
 	}
 
@@ -504,7 +505,7 @@ func TestConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRul
 						IsStateless: &stateless,
 					},
 				},
-				out: &v1beta2.IngressSecurityRuleForNSG{},
+				out: &next.IngressSecurityRuleForNSG{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -517,7 +518,7 @@ func TestConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRul
 						Source: &source,
 					},
 				},
-				out: &v1beta2.IngressSecurityRuleForNSG{},
+				out: &next.IngressSecurityRuleForNSG{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -526,7 +527,7 @@ func TestConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRul
 			name: "empty rule",
 			args: args{
 				in:  &IngressSecurityRuleForNSG{},
-				out: &v1beta2.IngressSecurityRuleForNSG{},
+				out: &next.IngressSecurityRuleForNSG{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -534,17 +535,17 @@ func TestConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRul
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRuleForNSG(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRuleForNSG() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta3_IngressSecurityRuleForNSG(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta3_IngressSecurityRuleForNSG() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(t *testing.T) {
+func TestConvert_v1beta1_NetworkDetails_To_v1beta3_NetworkDetails(t *testing.T) {
 	type args struct {
 		in  *NetworkDetails
-		out *v1beta2.NetworkDetails
+		out *next.NetworkDetails
 		s   conversion.Scope
 	}
 	tests := []struct {
@@ -567,7 +568,7 @@ func TestConvert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(t *testing.T) 
 					DisplayName:            func() *string { s := "display"; return &s }(),
 					AssignPrivateDnsRecord: func() *bool { b := false; return &b }(),
 				},
-				out: &v1beta2.NetworkDetails{},
+				out: &next.NetworkDetails{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -578,7 +579,7 @@ func TestConvert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(t *testing.T) 
 				in: &NetworkDetails{
 					SubnetName: "default-subnet",
 				},
-				out: &v1beta2.NetworkDetails{},
+				out: &next.NetworkDetails{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -587,7 +588,7 @@ func TestConvert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(t *testing.T) 
 			name: "empty network details",
 			args: args{
 				in:  &NetworkDetails{},
-				out: &v1beta2.NetworkDetails{},
+				out: &next.NetworkDetails{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -595,17 +596,17 @@ func TestConvert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(t *testing.T) 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta1_NetworkDetails_To_v1beta3_NetworkDetails(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta1_NetworkDetails_To_v1beta3_NetworkDetails() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(t *testing.T) {
+func TestConvert_v1beta1_OCIMachineSpec_To_v1beta3_OCIMachineSpec(t *testing.T) {
 	type args struct {
 		in  *OCIMachineSpec
-		out *v1beta2.OCIMachineSpec
+		out *next.OCIMachineSpec
 		s   conversion.Scope
 	}
 	tests := []struct {
@@ -628,7 +629,7 @@ func TestConvert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(t *testing.T) 
 						AssignPublicIp: true,
 					},
 				},
-				out: &v1beta2.OCIMachineSpec{},
+				out: &next.OCIMachineSpec{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -639,7 +640,7 @@ func TestConvert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(t *testing.T) 
 				in: &OCIMachineSpec{
 					Shape: "VM.Standard2.1",
 				},
-				out: &v1beta2.OCIMachineSpec{},
+				out: &next.OCIMachineSpec{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -648,7 +649,7 @@ func TestConvert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(t *testing.T) 
 			name: "empty struct",
 			args: args{
 				in:  &OCIMachineSpec{},
-				out: &v1beta2.OCIMachineSpec{},
+				out: &next.OCIMachineSpec{},
 				s:   nil,
 			},
 			wantErr: false,
@@ -656,16 +657,16 @@ func TestConvert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(t *testing.T) 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta1_OCIMachineSpec_To_v1beta3_OCIMachineSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta1_OCIMachineSpec_To_v1beta3_OCIMachineSpec() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(t *testing.T) {
+func TestConvert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer(t *testing.T) {
 	type args struct {
-		in  *v1beta2.LoadBalancer
+		in  *next.LoadBalancer
 		out *LoadBalancer
 		s   conversion.Scope
 	}
@@ -677,7 +678,7 @@ func TestConvert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(t *testing.T) {
 		{
 			name: "all fields populated",
 			args: args{
-				in: &v1beta2.LoadBalancer{
+				in: &next.LoadBalancer{
 					Name:             "lb-test",
 					LoadBalancerId:   func() *string { s := "lb-ocid"; return &s }(),
 					LoadBalancerType: "NLB",
@@ -690,7 +691,7 @@ func TestConvert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(t *testing.T) {
 		{
 			name: "minimal load balancer",
 			args: args{
-				in: &v1beta2.LoadBalancer{
+				in: &next.LoadBalancer{
 					Name: "lb-test",
 				},
 				out: &LoadBalancer{},
@@ -701,7 +702,7 @@ func TestConvert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(t *testing.T) {
 		{
 			name: "empty struct",
 			args: args{
-				in:  &v1beta2.LoadBalancer{},
+				in:  &next.LoadBalancer{},
 				out: &LoadBalancer{},
 				s:   nil,
 			},
@@ -710,8 +711,8 @@ func TestConvert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
@@ -722,37 +723,37 @@ func TestNetworkVisibility_RoundTrip(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		visibility v1beta2.LBNetworkVisibility
+		visibility next.LBNetworkVisibility
 	}{
 		{
 			name:       "Public survives round trip",
-			visibility: v1beta2.LBNetworkVisibilityPublic,
+			visibility: next.LBNetworkVisibilityPublic,
 		},
 		{
 			name:       "Private survives round trip",
-			visibility: v1beta2.LBNetworkVisibilityPrivate,
+			visibility: next.LBNetworkVisibilityPrivate,
 		},
 		{
 			name:       "Inherited survives round trip",
-			visibility: v1beta2.LBNetworkVisibilityInherited,
+			visibility: next.LBNetworkVisibilityInherited,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			source := &v1beta2.LoadBalancer{
+			source := &next.LoadBalancer{
 				NetworkVisibility: tt.visibility,
 			}
 			intermediate := &LoadBalancer{}
-			err := Convert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(source, intermediate, nil)
+			err := Convert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer(source, intermediate, nil)
 			if err != nil {
-				t.Fatalf("Convert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer() error = %v", err)
+				t.Fatalf("Convert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer() error = %v", err)
 			}
 
-			dest := &v1beta2.LoadBalancer{}
-			err = Convert_v1beta1_LoadBalancer_To_v1beta2_LoadBalancer(intermediate, dest, nil)
+			dest := &next.LoadBalancer{}
+			err = Convert_v1beta1_LoadBalancer_To_v1beta3_LoadBalancer(intermediate, dest, nil)
 			if err != nil {
-				t.Fatalf("Convert_v1beta1_LoadBalancer_To_v1beta2_LoadBalancer() error = %v", err)
+				t.Fatalf("Convert_v1beta1_LoadBalancer_To_v1beta3_LoadBalancer() error = %v", err)
 			}
 
 			if dest.NetworkVisibility != tt.visibility {
@@ -762,9 +763,9 @@ func TestNetworkVisibility_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestConvert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus(t *testing.T) {
+func TestConvert_v1beta3_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus(t *testing.T) {
 	type args struct {
-		in  *v1beta2.OCIManagedControlPlaneStatus
+		in  *next.OCIManagedControlPlaneStatus
 		out *OCIManagedControlPlaneStatus
 		s   conversion.Scope
 	}
@@ -776,14 +777,14 @@ func TestConvert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedContr
 		{
 			name: "all fields populated",
 			args: args{
-				in: &v1beta2.OCIManagedControlPlaneStatus{
+				in: &next.OCIManagedControlPlaneStatus{
 					Ready:       true,
 					Version:     func() *string { s := "v1.29.0"; return &s }(),
 					Initialized: true,
-					Conditions: v1beta1.Conditions{
+					Conditions: []metav1.Condition{
 						{
 							Type:   "Available",
-							Status: v1.ConditionTrue,
+							Status: metav1.ConditionTrue,
 						},
 					},
 				},
@@ -795,7 +796,7 @@ func TestConvert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedContr
 		{
 			name: "minimal status",
 			args: args{
-				in: &v1beta2.OCIManagedControlPlaneStatus{
+				in: &next.OCIManagedControlPlaneStatus{
 					Ready: true,
 				},
 				out: &OCIManagedControlPlaneStatus{},
@@ -806,7 +807,7 @@ func TestConvert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedContr
 		{
 			name: "empty status",
 			args: args{
-				in:  &v1beta2.OCIManagedControlPlaneStatus{},
+				in:  &next.OCIManagedControlPlaneStatus{},
 				out: &OCIManagedControlPlaneStatus{},
 				s:   nil,
 			},
@@ -815,16 +816,16 @@ func TestConvert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedContr
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta3_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta3_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(t *testing.T) {
+func TestConvert_v1beta3_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(t *testing.T) {
 	type args struct {
-		in  *v1beta2.OCIManagedControlPlaneSpec
+		in  *next.OCIManagedControlPlaneSpec
 		out *OCIManagedControlPlaneSpec
 		s   conversion.Scope
 	}
@@ -836,7 +837,7 @@ func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControl
 		{
 			name: "almost all fields populated",
 			args: args{
-				in: &v1beta2.OCIManagedControlPlaneSpec{
+				in: &next.OCIManagedControlPlaneSpec{
 					Version: func() *string { s := "v1.29.0"; return &s }(),
 					ControlPlaneEndpoint: clusterv1beta1.APIEndpoint{
 						Host: "1.2.3.4",
@@ -851,7 +852,7 @@ func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControl
 		{
 			name: "minimal spec",
 			args: args{
-				in: &v1beta2.OCIManagedControlPlaneSpec{
+				in: &next.OCIManagedControlPlaneSpec{
 					Version: func() *string { s := "v1.29.0"; return &s }(),
 				},
 				out: &OCIManagedControlPlaneSpec{},
@@ -862,7 +863,7 @@ func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControl
 		{
 			name: "empty spec",
 			args: args{
-				in:  &v1beta2.OCIManagedControlPlaneSpec{},
+				in:  &next.OCIManagedControlPlaneSpec{},
 				out: &OCIManagedControlPlaneSpec{},
 				s:   nil,
 			},
@@ -871,17 +872,17 @@ func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControl
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := Convert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-				t.Errorf("Convert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec() error = %v, wantErr %v", err, tt.wantErr)
+			if err := Convert_v1beta3_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+				t.Errorf("Convert_v1beta3_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-// func TestConvert_v1beta1_OCIManagedClusterStatus_To_v1beta2_OCIManagedClusterStatus(t *testing.T) {
+// func TestConvert_v1beta1_OCIManagedClusterStatus_To_v1beta3_OCIManagedClusterStatus(t *testing.T) {
 // 	type args struct {
 // 		in  *OCIManagedClusterStatus
-// 		out *v1beta2.OCIManagedClusterStatus
+// 		out *next.OCIManagedClusterStatus
 // 		s   conversion.Scope
 // 	}
 // 	tests := []struct {
@@ -893,16 +894,16 @@ func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControl
 // 	}
 // 	for _, tt := range tests {
 // 		t.Run(tt.name, func(t *testing.T) {
-// 			if err := Convert_v1beta1_OCIManagedClusterStatus_To_v1beta2_OCIManagedClusterStatus(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-// 				t.Errorf("Convert_v1beta1_OCIManagedClusterStatus_To_v1beta2_OCIManagedClusterStatus() error = %v, wantErr %v", err, tt.wantErr)
+// 			if err := Convert_v1beta1_OCIManagedClusterStatus_To_v1beta3_OCIManagedClusterStatus(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+// 				t.Errorf("Convert_v1beta1_OCIManagedClusterStatus_To_v1beta3_OCIManagedClusterStatus() error = %v, wantErr %v", err, tt.wantErr)
 // 			}
 // 		})
 // 	}
 // }
 
-// func TestConvert_v1beta2_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(t *testing.T) {
+// func TestConvert_v1beta3_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(t *testing.T) {
 // 	type args struct {
-// 		in  *v1beta2.OCIManagedClusterSpec
+// 		in  *next.OCIManagedClusterSpec
 // 		out *OCIManagedClusterSpec
 // 		s   conversion.Scope
 // 	}
@@ -915,16 +916,16 @@ func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControl
 // 	}
 // 	for _, tt := range tests {
 // 		t.Run(tt.name, func(t *testing.T) {
-// 			if err := Convert_v1beta2_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-// 				t.Errorf("Convert_v1beta2_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec() error = %v, wantErr %v", err, tt.wantErr)
+// 			if err := Convert_v1beta3_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+// 				t.Errorf("Convert_v1beta3_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec() error = %v, wantErr %v", err, tt.wantErr)
 // 			}
 // 		})
 // 	}
 // }
 
-// func TestConvert_v1beta2_ClusterOptions_To_v1beta1_ClusterOptions(t *testing.T) {
+// func TestConvert_v1beta3_ClusterOptions_To_v1beta1_ClusterOptions(t *testing.T) {
 // 	type args struct {
-// 		in  *v1beta2.ClusterOptions
+// 		in  *next.ClusterOptions
 // 		out *ClusterOptions
 // 		s   conversion.Scope
 // 	}
@@ -937,8 +938,8 @@ func TestConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControl
 // 	}
 // 	for _, tt := range tests {
 // 		t.Run(tt.name, func(t *testing.T) {
-// 			if err := Convert_v1beta2_ClusterOptions_To_v1beta1_ClusterOptions(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
-// 				t.Errorf("Convert_v1beta2_ClusterOptions_To_v1beta1_ClusterOptions() error = %v, wantErr %v", err, tt.wantErr)
+// 			if err := Convert_v1beta3_ClusterOptions_To_v1beta1_ClusterOptions(tt.args.in, tt.args.out, tt.args.s); (err != nil) != tt.wantErr {
+// 				t.Errorf("Convert_v1beta3_ClusterOptions_To_v1beta1_ClusterOptions() error = %v, wantErr %v", err, tt.wantErr)
 // 			}
 // 		})
 // 	}

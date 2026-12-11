@@ -79,6 +79,7 @@ type OCIManagedClusterSpec struct {
 }
 
 // OCIManagedClusterStatus defines the observed state of OCICluster
+// +k8s:conversion-gen=false
 type OCIManagedClusterStatus struct {
 	// +optional
 	FailureDomains clusterv1beta1.FailureDomains `json:"failureDomains,omitempty"`
@@ -96,6 +97,10 @@ type OCIManagedClusterStatus struct {
 
 // OCIManagedClusterV1Beta2Status groups the standard conditions used during the CAPI v1beta2 contract transition.
 type OCIManagedClusterV1Beta2Status struct {
+	// Initialization retains completed initialization independently of current health.
+	// +optional
+	Initialization *ResourceInitializationStatus `json:"initialization,omitempty"`
+
 	// Conditions represents the observations of the resource's current state.
 	// +optional
 	// +listType=map

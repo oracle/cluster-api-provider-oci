@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	"github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	next "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/apitesting/fuzzer"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -30,10 +31,10 @@ import (
 )
 
 func fuzzFuncs(_ runtimeserializer.CodecFactory) []interface{} {
-	return []interface{}{
+	return append([]interface{}{
 		OCIMachinePoolFuzzer,
 		OCIMachinePoolHubFuzzer,
-	}
+	}, bridgeFuzzers()...)
 }
 
 func sampleExtendedMetadata() map[string]apiextensionsv1.JSON {
@@ -54,7 +55,7 @@ func OCIMachinePoolFuzzer(obj *OCIMachinePool, c randfill.Continue) {
 	obj.Spec.InstanceConfiguration.ExtendedMetadata = sampleExtendedMetadata()
 }
 
-func OCIMachinePoolHubFuzzer(obj *v1beta2.OCIMachinePool, c randfill.Continue) {
+func OCIMachinePoolHubFuzzer(obj *next.OCIMachinePool, c randfill.Continue) {
 	c.FillNoCustom(obj)
 	// Replace fuzzed bytes with valid JSON so the roundtrip works
 	obj.Spec.InstanceConfiguration.ExtendedMetadata = sampleExtendedMetadata()
@@ -65,17 +66,18 @@ func TestFuzzyConversion(t *testing.T) {
 	scheme := runtime.NewScheme()
 	g.Expect(AddToScheme(scheme)).To(Succeed())
 	g.Expect(v1beta2.AddToScheme(scheme)).To(Succeed())
+	g.Expect(next.AddToScheme(scheme)).To(Succeed())
 
 	t.Run("for OCIMachinePool", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCIMachinePool{},
+		Hub:         &next.OCIMachinePool{},
 		Spoke:       &OCIMachinePool{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
 
 	t.Run("for OCIManagedMachinePool", utilconversion.FuzzTestFunc(utilconversion.FuzzTestFuncInput{
 		Scheme:      scheme,
-		Hub:         &v1beta2.OCIManagedMachinePool{},
+		Hub:         &next.OCIManagedMachinePool{},
 		Spoke:       &OCIManagedMachinePool{},
 		FuzzerFuncs: []fuzzer.FuzzerFuncs{fuzzFuncs},
 	}))
