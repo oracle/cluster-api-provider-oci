@@ -247,7 +247,10 @@ func Convert_v1beta3_OCICluster_To_v1beta1_OCICluster(in *v1beta3.OCICluster, ou
 		return err
 	}
 	out.Status.AvailabilityDomains = ad
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, in.Status.FailureDomains)
+	spec := clusterSpecSnapshot(&in.Spec.NetworkSpec, "clientOverrides", in.Spec.ClientOverrides)
+	return preserve.MarshalSnapshot(out, spec, status)
 }
 
 func Convert_v1beta1_OCIManagedCluster_To_v1beta3_OCIManagedCluster(in *OCIManagedCluster, out *v1beta3.OCIManagedCluster, s conversion.Scope) error {
@@ -293,7 +296,10 @@ func Convert_v1beta3_OCIManagedCluster_To_v1beta1_OCIManagedCluster(in *v1beta3.
 		return err
 	}
 	out.Status.AvailabilityDomains = ad
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, in.Status.FailureDomains)
+	spec := clusterSpecSnapshot(&in.Spec.NetworkSpec, "hostUrl", in.Spec.ClientOverrides)
+	return preserve.MarshalSnapshot(out, spec, status)
 }
 
 func Convert_v1beta1_OCIMachine_To_v1beta3_OCIMachine(in *OCIMachine, out *v1beta3.OCIMachine, s conversion.Scope) error {
@@ -321,7 +327,9 @@ func Convert_v1beta3_OCIMachine_To_v1beta1_OCIMachine(in *v1beta3.OCIMachine, ou
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta1_OCIManagedControlPlane_To_v1beta3_OCIManagedControlPlane(in *OCIManagedControlPlane, out *v1beta3.OCIManagedControlPlane, s conversion.Scope) error {
@@ -362,7 +370,30 @@ func Convert_v1beta3_OCIManagedControlPlane_To_v1beta1_OCIManagedControlPlane(in
 	if out.Status.V1Beta2.AddonStatus == nil {
 		out.Status.V1Beta2.AddonStatus = map[string]AddonStatus{}
 	}
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	spec := map[string]any{}
+	if in.Spec.ClusterType != "" {
+		spec["clusterType"] = in.Spec.ClusterType
+	}
+	if len(in.Spec.Addons) > 0 {
+		spec["addons"] = in.Spec.Addons
+	}
+	options := map[string]any{}
+	if v := in.Spec.ClusterOption.OpenIdConnectDiscovery; v != nil {
+		options["openIdConnectDiscovery"] = v
+	}
+	if v := in.Spec.ClusterOption.OpenIdConnectTokenAuthenticationConfig; v != nil {
+		options["openIdConnectTokenAuthenticationConfig"] = v
+	}
+	if len(options) > 0 {
+		spec["clusterOptions"] = options
+	}
+	// Pre-bridge v1 status writers can omit this otherwise typed field.
+	if len(in.Status.AddonStatus) > 0 {
+		status["addonStatus"] = in.Status.AddonStatus
+	}
+	return preserve.MarshalSnapshot(out, spec, status)
 }
 
 func Convert_v1beta1_OCIClusterTemplate_To_v1beta3_OCIClusterTemplate(in *OCIClusterTemplate, out *v1beta3.OCIClusterTemplate, s conversion.Scope) error {
@@ -390,7 +421,16 @@ func Convert_v1beta3_OCIClusterTemplate_To_v1beta1_OCIClusterTemplate(in *v1beta
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	template := &in.Spec.Template.Spec
+	fields := clusterSpecSnapshot(&template.NetworkSpec, "clientOverrides", template.ClientOverrides)
+	if len(template.AvailabilityDomains) > 0 {
+		fields["availabilityDomains"] = template.AvailabilityDomains
+	}
+	var spec map[string]any
+	if len(fields) > 0 {
+		spec = map[string]any{"template": map[string]any{"spec": fields}}
+	}
+	return preserve.MarshalSnapshot(out, spec, nil)
 }
 
 func Convert_v1beta1_OCIMachineTemplate_To_v1beta3_OCIMachineTemplate(in *OCIMachineTemplate, out *v1beta3.OCIMachineTemplate, s conversion.Scope) error {
@@ -445,4 +485,35 @@ func Convert_v1beta3_OCIManagedControlPlaneTemplate_To_v1beta1_OCIManagedControl
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
 	delete(out.Annotations, utilconversion.DataAnnotation)
 	return preserve.ValidateAnnotations(out)
+}
+
+// clusterSpecSnapshot keeps only the network settings and overrides absent from v1.
+func clusterSpecSnapshot(network *v1beta3.NetworkSpec, overridesKey string, overrides *v1beta3.ClientOverrides) map[string]any {
+	spec := map[string]any{}
+	vcn := map[string]any{}
+	for key, skip := range map[string]bool{
+		"networkSecurityGroup": network.Vcn.NetworkSecurityGroup.Skip,
+		"natGateway":           network.Vcn.NATGateway.Skip,
+		"serviceGateway":       network.Vcn.ServiceGateway.Skip,
+		"internetGateway":      network.Vcn.InternetGateway.Skip,
+		"routeTable":           network.Vcn.RouteTable.Skip,
+	} {
+		if skip {
+			vcn[key] = map[string]bool{"skip": true}
+		}
+	}
+	net := map[string]any{}
+	if len(vcn) > 0 {
+		net["vcn"] = vcn
+	}
+	if lb := network.APIServerLB.LoadBalancerType; lb != "" {
+		net["apiServerLoadBalancer"] = map[string]any{"loadBalancerType": lb}
+	}
+	if len(net) > 0 {
+		spec["networkSpec"] = net
+	}
+	if overrides != nil {
+		spec[overridesKey] = overrides
+	}
+	return spec
 }

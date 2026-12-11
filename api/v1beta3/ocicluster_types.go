@@ -111,7 +111,7 @@ type OCIClusterStatus struct {
 //+kubebuilder:subresource:status
 
 // OCICluster is the Schema for the ociclusters API.
-// +kubebuilder:unservedversion
+// +kubebuilder:storageversion
 type OCICluster struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

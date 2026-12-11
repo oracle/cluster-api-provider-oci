@@ -87,13 +87,11 @@ func canonicalObjectJSON(t *testing.T, object runtime.Object) []byte {
 	// the same API meaning as omitted metadata. Keep all nonempty values intact.
 	spec := reflect.ValueOf(copy).Elem().FieldByName("Spec")
 	if template := spec.FieldByName("Template"); template.IsValid() {
-		if field := template.FieldByName("ObjectMeta"); field.IsValid() && field.CanAddr() {
-			if metadata, ok := field.Addr().Interface().(*clusterv1.ObjectMeta); ok {
-				if len(metadata.Labels) == 0 {
-					metadata.Labels = nil
-				}
-				if len(metadata.Annotations) == 0 {
-					metadata.Annotations = nil
+		if metadata := template.FieldByName("ObjectMeta"); metadata.IsValid() {
+			for _, name := range []string{"Labels", "Annotations"} {
+				field := metadata.FieldByName(name)
+				if field.Len() == 0 {
+					field.SetZero()
 				}
 			}
 		}
@@ -283,6 +281,14 @@ func TestFailureDomainRepresentationAndLegacyEdits(t *testing.T) {
 	if err := scheme.Convert(source, legacy, nil); err != nil {
 		t.Fatal(err)
 	}
+	var snapshot map[string]any
+	if err := json.Unmarshal([]byte(legacy.Annotations[utilconversion.DataAnnotation]), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	wantSnapshot := map[string]any{"status": map[string]any{"failureDomains": []any{map[string]any{"name": "z"}}}}
+	if !reflect.DeepEqual(snapshot, wantSnapshot) {
+		t.Fatalf("unexpected failure domain snapshot: %#v", snapshot)
+	}
 	if err := scheme.Convert(legacy, restored, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -365,6 +371,53 @@ func TestLegacyConditionEditsRemainAuthoritative(t *testing.T) {
 	}
 }
 
+func TestOKEAddonSnapshotDependsOnSpoke(t *testing.T) {
+	scheme := hubScheme(t)
+	hub := &next.OCIManagedControlPlane{}
+	raw := []byte(`{"spec":{"version":"v1.34.0","addons":[{"name":"cni","version":"2.0"}]},"status":{"ready":true,"addonStatus":{"cni":{"currentlyInstalledVersion":"1.0"}}}}`)
+	if err := json.Unmarshal(raw, hub); err != nil {
+		t.Fatal(err)
+	}
+	v1 := &legacyapi.OCIManagedControlPlane{}
+	if err := scheme.Convert(hub, v1, nil); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(v1.Annotations[utilconversion.DataAnnotation]), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"spec":   map[string]any{"addons": []any{map[string]any{"name": "cni", "version": "2.0"}}},
+		"status": map[string]any{"addonStatus": map[string]any{"cni": map[string]any{"currentlyInstalledVersion": "1.0"}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected v1 snapshot: %#v", got)
+	}
+	// A pre-bridge status writer can omit its entire typed status extension.
+	v1.Status.V1Beta2 = nil
+	restored := &next.OCIManagedControlPlane{}
+	if err := scheme.Convert(v1, restored, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored.Spec.Addons, hub.Spec.Addons) || !reflect.DeepEqual(restored.Status.AddonStatus, hub.Status.AddonStatus) {
+		t.Fatal("v1 lost desired or observed add-on state")
+	}
+	v2 := &old.OCIManagedControlPlane{}
+	if err := scheme.Convert(hub, v2, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := v2.Annotations[utilconversion.DataAnnotation]; ok {
+		t.Fatal("v2 duplicated typed add-on fields")
+	}
+	restored = &next.OCIManagedControlPlane{}
+	if err := scheme.Convert(v2, restored, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored.Spec.Addons, hub.Spec.Addons) || !reflect.DeepEqual(restored.Status.AddonStatus, hub.Status.AddonStatus) {
+		t.Fatal("v2 lost desired or observed add-on state")
+	}
+}
+
 func TestStandardV1Beta3Preservation(t *testing.T) {
 	scheme := hubScheme(t)
 	for _, fixture := range conversionFixtures() {
@@ -384,15 +437,8 @@ func TestStandardV1Beta3Preservation(t *testing.T) {
 					t.Fatal(err)
 				}
 				annotations := oldView.(metav1.Object).GetAnnotations()
-				if len(annotations) != 2 || annotations["ordinary"] != "retained" {
-					t.Fatal("conversion did not use only the standard preservation annotation")
-				}
-				var snapshot map[string]json.RawMessage
-				if err := json.Unmarshal([]byte(annotations[utilconversion.DataAnnotation]), &snapshot); err != nil {
-					t.Fatal(err)
-				}
-				if snapshot["metadata"] != nil || snapshot["spec"] == nil {
-					t.Fatal("snapshot must carry hub spec and omit object metadata")
+				if !reflect.DeepEqual(annotations, map[string]string{"ordinary": "retained"}) {
+					t.Fatal("fully representable object acquired a snapshot or lost ordinary annotations")
 				}
 				oldBefore := oldView.DeepCopyObject()
 				if err := scheme.Convert(oldView, restored, nil); err != nil {
@@ -439,14 +485,8 @@ func TestHubSnapshotOmitsTypedConditions(t *testing.T) {
 			if err := scheme.Convert(source, oldView, nil); err != nil {
 				t.Fatal(err)
 			}
-			var snapshot struct {
-				Status struct{ Conditions json.RawMessage }
-			}
-			if err := json.Unmarshal([]byte(oldView.(metav1.Object).GetAnnotations()[utilconversion.DataAnnotation]), &snapshot); err != nil {
-				t.Fatal(err)
-			}
-			if snapshot.Status.Conditions != nil {
-				t.Fatal("typed conditions were duplicated in the snapshot")
+			if _, exists := oldView.(metav1.Object).GetAnnotations()[utilconversion.DataAnnotation]; exists {
+				t.Fatal("typed conditions acquired a conversion snapshot")
 			}
 			if err := scheme.Convert(oldView, restored, nil); err != nil {
 				t.Fatal(err)
@@ -470,7 +510,7 @@ func TestTemplatesUseTypedFieldsWithoutSnapshots(t *testing.T) {
 				"ordinary": "retained", utilconversion.DataAnnotation: "obsolete",
 			})
 			template := reflect.ValueOf(source).Elem().FieldByName("Spec").FieldByName("Template")
-			metadata := template.FieldByName("ObjectMeta").Addr().Interface().(*clusterv1.ObjectMeta)
+			metadata := template.FieldByName("ObjectMeta").Addr().Interface().(*clusterv1beta1.ObjectMeta)
 			metadata.Labels = map[string]string{"team": "current"}
 			metadata.Annotations = map[string]string{
 				"note": "current", utilconversion.DataAnnotation: "generated-object-intent",
@@ -486,7 +526,7 @@ func TestTemplatesUseTypedFieldsWithoutSnapshots(t *testing.T) {
 			if !reflect.DeepEqual(source, before) {
 				t.Fatal("down-conversion mutated its input")
 			}
-			convertedMetadata := reflect.ValueOf(oldView).Elem().FieldByName("Spec").FieldByName("Template").FieldByName("ObjectMeta").Interface().(clusterv1.ObjectMeta)
+			convertedMetadata := reflect.ValueOf(oldView).Elem().FieldByName("Spec").FieldByName("Template").FieldByName("ObjectMeta").Interface().(clusterv1beta1.ObjectMeta)
 			if !reflect.DeepEqual(convertedMetadata.Labels, metadata.Labels) || !reflect.DeepEqual(convertedMetadata.Annotations, metadata.Annotations) {
 				t.Fatal("typed template metadata or its arbitrary annotation keys were lost")
 			}
@@ -494,7 +534,7 @@ func TestTemplatesUseTypedFieldsWithoutSnapshots(t *testing.T) {
 			// Model an independently read old view with current edits and an
 			// obsolete annotation. No annotation content is needed for this route.
 			oldView = oldView.DeepCopyObject()
-			oldMetadata := reflect.ValueOf(oldView).Elem().FieldByName("Spec").FieldByName("Template").FieldByName("ObjectMeta").Addr().Interface().(*clusterv1.ObjectMeta)
+			oldMetadata := reflect.ValueOf(oldView).Elem().FieldByName("Spec").FieldByName("Template").FieldByName("ObjectMeta").Addr().Interface().(*clusterv1beta1.ObjectMeta)
 			oldMetadata.Labels = map[string]string{"team": "edited"}
 			oldMetadata.Annotations = nil
 			oldView.(metav1.Object).SetAnnotations(map[string]string{
@@ -504,7 +544,7 @@ func TestTemplatesUseTypedFieldsWithoutSnapshots(t *testing.T) {
 			if err := scheme.Convert(oldView, restored, nil); err != nil {
 				t.Fatal(err)
 			}
-			actual := reflect.ValueOf(restored).Elem().FieldByName("Spec").FieldByName("Template").FieldByName("ObjectMeta").Interface().(clusterv1.ObjectMeta)
+			actual := reflect.ValueOf(restored).Elem().FieldByName("Spec").FieldByName("Template").FieldByName("ObjectMeta").Interface().(clusterv1beta1.ObjectMeta)
 			if !reflect.DeepEqual(actual.Labels, oldMetadata.Labels) || actual.Annotations != nil {
 				t.Fatal("typed template edits or explicit clearing were lost")
 			}

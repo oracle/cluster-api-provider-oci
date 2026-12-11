@@ -230,7 +230,9 @@ func Convert_v1beta3_OCICluster_To_v1beta2_OCICluster(in *v1beta3.OCICluster, ou
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, in.Status.FailureDomains)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIManagedCluster_To_v1beta3_OCIManagedCluster(in *OCIManagedCluster, out *v1beta3.OCIManagedCluster, s conversion.Scope) error {
@@ -259,7 +261,9 @@ func Convert_v1beta3_OCIManagedCluster_To_v1beta2_OCIManagedCluster(in *v1beta3.
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, in.Status.FailureDomains)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIMachine_To_v1beta3_OCIMachine(in *OCIMachine, out *v1beta3.OCIMachine, s conversion.Scope) error {
@@ -287,7 +291,9 @@ func Convert_v1beta3_OCIMachine_To_v1beta2_OCIMachine(in *v1beta3.OCIMachine, ou
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIManagedControlPlane_To_v1beta3_OCIManagedControlPlane(in *OCIManagedControlPlane, out *v1beta3.OCIManagedControlPlane, s conversion.Scope) error {
@@ -315,7 +321,9 @@ func Convert_v1beta3_OCIManagedControlPlane_To_v1beta2_OCIManagedControlPlane(in
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIClusterTemplate_To_v1beta3_OCIClusterTemplate(in *OCIClusterTemplate, out *v1beta3.OCIClusterTemplate, s conversion.Scope) error {
@@ -335,7 +343,7 @@ func Convert_v1beta3_OCIClusterTemplate_To_v1beta2_OCIClusterTemplate(in *v1beta
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	return preserve.MarshalSnapshot(out, nil, nil)
 }
 
 func Convert_v1beta2_OCIMachineTemplate_To_v1beta3_OCIMachineTemplate(in *OCIMachineTemplate, out *v1beta3.OCIMachineTemplate, s conversion.Scope) error {

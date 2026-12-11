@@ -26,20 +26,48 @@ import (
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// MarshalSnapshot uses CAPI's conversion-data annotation for both spokes.
-func MarshalSnapshot(from client.Object, to metav1.Object) error {
-	snapshot := from.DeepCopyObject().(client.Object)
-	// Both spokes already carry the modern conditions in typed status.
-	if setter, ok := snapshot.(interface{ SetConditions([]metav1.Condition) }); ok {
-		setter.SetConditions(nil)
-	}
-	if err := utilconversion.MarshalDataUnsafeNoCopy(snapshot, to); err != nil {
-		return err
+// snapshot uses the hub's JSON paths so older, full snapshots remain readable.
+type snapshot struct {
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              map[string]any `json:"spec,omitempty"`
+	Status            map[string]any `json:"status,omitempty"`
+}
+
+// MarshalSnapshot replaces any incoming conversion annotation with the fields
+// the destination cannot round-trip. Fully representable objects need no backup.
+func MarshalSnapshot(to metav1.Object, spec, status map[string]any) error {
+	delete(to.GetAnnotations(), utilconversion.DataAnnotation)
+	if len(spec) > 0 || len(status) > 0 {
+		if err := utilconversion.MarshalDataUnsafeNoCopy(&snapshot{Spec: spec, Status: status}, to); err != nil {
+			return err
+		}
 	}
 	return ValidateAnnotations(to)
+}
+
+// StatusSnapshot preserves empty deprecated containers and unset failure-domain
+// eligibility. The actual conditions, failure messages and domains are typed in both spokes.
+func StatusSnapshot(keepDeprecated, hasV1Beta1 bool, domains []clusterv1.FailureDomain) map[string]any {
+	status := map[string]any{}
+	if keepDeprecated {
+		deprecated := map[string]any{}
+		if hasV1Beta1 {
+			deprecated["v1beta1"] = map[string]any{}
+		}
+		status["deprecated"] = deprecated
+	}
+	var unset []map[string]string
+	for _, domain := range domains {
+		if domain.ControlPlane == nil {
+			unset = append(unset, map[string]string{"name": domain.Name})
+		}
+	}
+	if len(unset) > 0 {
+		status["failureDomains"] = unset
+	}
+	return status
 }
 
 // ValidateAnnotations rejects snapshots which exceed Kubernetes' annotation limit.

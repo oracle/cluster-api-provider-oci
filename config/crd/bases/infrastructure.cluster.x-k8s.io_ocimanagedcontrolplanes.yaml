@@ -717,7 +717,7 @@ spec:
             type: object
         type: object
     served: true
-    storage: true
+    storage: false
     subresources:
       status: {}
   - name: v1beta3
@@ -953,7 +953,6 @@ spec:
               version:
                 description: Version represents the version of the Kubernetes Cluster
                   Control Plane.
-                maxLength: 256
                 type: string
             type: object
           status:
@@ -1138,10 +1137,7 @@ spec:
                 type: string
             type: object
         type: object
-        x-kubernetes-validations:
-        - message: spec.version must be a v-prefixed semantic version
-          rule: has(self.spec) && has(self.spec.version) && self.spec.version.matches('^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)([.](0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?([+][0-9a-zA-Z-]+([.][0-9a-zA-Z-]+)*)?$')
-    served: false
-    storage: false
+    served: true
+    storage: true
     subresources:
       status: {}

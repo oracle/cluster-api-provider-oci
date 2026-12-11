@@ -240,7 +240,7 @@ type OCIManagedMachinePoolStatus struct {
 //+kubebuilder:subresource:status
 
 // OCIManagedMachinePool is the Schema for the ocimanagedmachinepool API.
-// +kubebuilder:unservedversion
+// +kubebuilder:storageversion
 type OCIManagedMachinePool struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

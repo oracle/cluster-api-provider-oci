@@ -274,37 +274,37 @@ func setupManager(ctx context.Context, mgr manager.Manager) error {
 		{
 			name: "OCICluster webhook",
 			setup: func() error {
-				return (&infrastructurev1beta2.OCICluster{}).SetupWebhookWithManager(mgr)
+				return (&infrastructurev1beta3.OCICluster{}).SetupWebhookWithManager(mgr)
 			},
 		},
 		{
 			name: "OCIMachineTemplate webhook",
 			setup: func() error {
-				return (&infrastructurev1beta2.OCIMachineTemplate{}).SetupWebhookWithManager(mgr)
+				return (&infrastructurev1beta3.OCIMachineTemplate{}).SetupWebhookWithManager(mgr)
 			},
 		},
 		{
 			name: "OCIManagedCluster webhook",
 			setup: func() error {
-				return (&infrastructurev1beta2.OCIManagedCluster{}).SetupWebhookWithManager(mgr)
+				return (&infrastructurev1beta3.OCIManagedCluster{}).SetupWebhookWithManager(mgr)
 			},
 		},
 		{
 			name: "OCIManagedControlPlane webhook",
 			setup: func() error {
-				return (&infrastructurev1beta2.OCIManagedControlPlane{}).SetupWebhookWithManager(mgr)
+				return (&infrastructurev1beta3.OCIManagedControlPlane{}).SetupWebhookWithManager(mgr)
 			},
 		},
 		{
 			name: "OCIManagedMachinePool webhook",
 			setup: func() error {
-				return (&expv1beta2.OCIManagedMachinePool{}).SetupWebhookWithManager(mgr)
+				return (&expv1beta3.OCIManagedMachinePool{}).SetupWebhookWithManager(mgr)
 			},
 		},
 		{
 			name: "OCIVirtualMachinePool webhook",
 			setup: func() error {
-				return (&expv1beta2.OCIVirtualMachinePool{}).SetupWebhookWithManager(mgr)
+				return (&expv1beta3.OCIVirtualMachinePool{}).SetupWebhookWithManager(mgr)
 			},
 		},
 	}

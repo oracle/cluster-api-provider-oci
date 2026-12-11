@@ -42,9 +42,8 @@ import (
 	controllerenvtest "sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
-func TestV1Beta3BridgeRemainsUnserved(t *testing.T) {
+func TestV1Beta3ServedAndStorageVersion(t *testing.T) {
 	g := NewWithT(t)
-	// The conversion hub is registered independently of the served API versions.
 	g.Expect(testEnvironment.GetScheme().IsVersionRegistered(next.GroupVersion)).To(BeTrue())
 	extensions, err := apiextensionsclient.NewForConfig(testEnvironment.Config)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -55,18 +54,15 @@ func TestV1Beta3BridgeRemainsUnserved(t *testing.T) {
 		g.Expect(crd.Spec.Versions).To(HaveLen(3))
 		g.Expect(crd.Labels["cluster.x-k8s.io/v1beta1"]).To(Equal("v1beta1_v1beta2"))
 		g.Expect(crd.Labels["cluster.x-k8s.io/v1beta2"]).To(BeEmpty())
-		g.Expect(crd.Status.StoredVersions).To(Equal([]string{"v1beta2"}))
+		g.Expect(crd.Status.StoredVersions).To(Equal([]string{"v1beta3"}))
 		for _, version := range crd.Spec.Versions {
 			switch version.Name {
-			case "v1beta1":
+			case "v1beta1", "v1beta2":
 				g.Expect(version.Served).To(BeTrue())
 				g.Expect(version.Storage).To(BeFalse())
-			case "v1beta2":
+			case "v1beta3":
 				g.Expect(version.Served).To(BeTrue())
 				g.Expect(version.Storage).To(BeTrue())
-			case "v1beta3":
-				g.Expect(version.Served).To(BeFalse())
-				g.Expect(version.Storage).To(BeFalse())
 			default:
 				t.Fatalf("unexpected version %s", version.Name)
 			}
@@ -75,10 +71,18 @@ func TestV1Beta3BridgeRemainsUnserved(t *testing.T) {
 	identity, err := extensions.ApiextensionsV1().CustomResourceDefinitions().Get(testContext, "ociclusteridentities."+next.GroupVersion.Group, metav1.GetOptions{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(identity.Spec.Versions).To(HaveLen(2))
+	g.Expect(identity.Status.StoredVersions).To(Equal([]string{"v1beta2"}))
 	d, err := discovery.NewDiscoveryClientForConfig(testEnvironment.Config)
 	g.Expect(err).NotTo(HaveOccurred())
-	_, err = d.ServerResourcesForGroupVersion(next.GroupVersion.String())
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "inactive API was exposed: %v", err)
+	resources, err := d.ServerResourcesForGroupVersion(next.GroupVersion.String())
+	g.Expect(err).NotTo(HaveOccurred())
+	var discovered []string
+	for _, r := range resources.APIResources {
+		if !strings.Contains(r.Name, "/") {
+			discovered = append(discovered, r.Name)
+		}
+	}
+	g.Expect(discovered).To(ConsistOf(names))
 }
 
 func TestLegacyControlPlaneTemplateReadWithLargeAnnotations(t *testing.T) {
@@ -131,12 +135,75 @@ func TestLegacyControlPlaneTemplateReadWithLargeAnnotations(t *testing.T) {
 	g.Expect(legacy.GetAnnotations()).NotTo(HaveKey(utilconversion.DataAnnotation))
 }
 
+func TestNativeControlPlanePreservesLegacyVersion(t *testing.T) {
+	g := NewWithT(t)
+	c, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "oke-legacy-version-"}}
+	g.Expect(c.Create(testContext, ns)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, ns) })
+	for _, version := range []string{"v1beta1", "v1beta2"} {
+		for _, tc := range []struct {
+			name  string
+			value *string
+		}{
+			{"missing", nil},
+			{"empty", ptr.To("")},
+			{"unprefixed", ptr.To("1.34.1")},
+			{"invalid", ptr.To("not-a-version")},
+			{"long", ptr.To(strings.Repeat("1", 257))},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				g := NewWithT(t)
+				old := bridgeObject("OCIManagedControlPlane", version, ns.Name, tc.name+"-"+version)
+				if tc.value == nil {
+					unstructured.RemoveNestedField(old.Object, "spec", "version")
+				} else {
+					g.Expect(unstructured.SetNestedField(old.Object, *tc.value, "spec", "version")).To(Succeed())
+				}
+				g.Expect(c.Create(testContext, old)).To(Succeed())
+				key := client.ObjectKeyFromObject(old)
+				native := &next.OCIManagedControlPlane{}
+				g.Expect(c.Get(testContext, key, native)).To(Succeed())
+				g.Expect(native.Spec.Version).To(Equal(tc.value))
+
+				// clusterctl move recreates the object through the storage API.
+				recreated := native.DeepCopy()
+				recreated.ObjectMeta = metav1.ObjectMeta{Name: native.Name + "-moved", Namespace: ns.Name, Annotations: native.Annotations}
+				g.Expect(c.Create(testContext, recreated)).To(Succeed())
+				g.Expect(recreated.Spec.Version).To(Equal(tc.value))
+
+				native.Status.Ready = true
+				g.Expect(c.Status().Update(testContext, native)).To(Succeed())
+				g.Expect(c.Get(testContext, key, native)).To(Succeed())
+				g.Expect(native.Status.Ready).To(BeTrue())
+				g.Expect(native.Spec.Version).To(Equal(tc.value))
+
+				before := native.DeepCopy()
+				native.Spec.ControlPlaneEndpoint.Host = "198.51.100.20"
+				native.Spec.ControlPlaneEndpoint.Port = 6443
+				g.Expect(c.Patch(testContext, native, client.MergeFrom(before))).To(Succeed())
+				g.Expect(native.Spec.Version).To(Equal(tc.value))
+
+				native.Spec.Version = ptr.To("another-invalid-version")
+				g.Expect(c.Update(testContext, native)).To(Succeed())
+				g.Expect(native.Spec.Version).To(Equal(ptr.To("another-invalid-version")))
+				native.Spec.Version = ptr.To("v1.34.1")
+				g.Expect(c.Update(testContext, native)).To(Succeed())
+				native.Spec.Version = nil
+				g.Expect(c.Update(testContext, native)).To(Succeed())
+				g.Expect(native.Spec.Version).To(BeNil())
+			})
+		}
+	}
+}
+
 func TestV1Beta3SchemaValidationInIsolatedAPIServer(t *testing.T) {
 	g := NewWithT(t)
 	extensions, err := apiextensionsclient.NewForConfig(testEnvironment.Config)
 	g.Expect(err).NotTo(HaveOccurred())
 	var crds []*apiextensionsv1.CustomResourceDefinition
-	for _, name := range []string{"ociclusters", "ocimanagedcontrolplanes", "ocimanagedcontrolplanetemplates"} {
+	for _, name := range []string{"ociclusters", "ocimanagedcontrolplanetemplates"} {
 		original, err := extensions.ApiextensionsV1().CustomResourceDefinitions().Get(testContext, name+"."+next.GroupVersion.Group, metav1.GetOptions{})
 		g.Expect(err).NotTo(HaveOccurred())
 		copy := original.DeepCopy()
@@ -144,8 +211,6 @@ func TestV1Beta3SchemaValidationInIsolatedAPIServer(t *testing.T) {
 		copy.Status = apiextensionsv1.CustomResourceDefinitionStatus{}
 		for _, version := range copy.Spec.Versions {
 			if version.Name == "v1beta3" {
-				version.Served = true
-				version.Storage = true
 				copy.Spec.Versions = []apiextensionsv1.CustomResourceDefinitionVersion{version}
 				break
 			}
@@ -154,7 +219,6 @@ func TestV1Beta3SchemaValidationInIsolatedAPIServer(t *testing.T) {
 		crds = append(crds, copy)
 	}
 	// These single-version copies isolate schema validation from conversion/admission.
-	// The management harness serves the legacy versions with v2 storage.
 	scheme := runtime.NewScheme()
 	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(next.AddToScheme(scheme)).To(Succeed())
@@ -166,17 +230,12 @@ func TestV1Beta3SchemaValidationInIsolatedAPIServer(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "v3-validation"}}
 	g.Expect(c.Create(testContext, namespace)).To(Succeed())
-	for i, version := range []*string{nil, ptr.To(""), ptr.To("1.34.1"), ptr.To("v01.34.1"), ptr.To("v1.34.1-")} {
-		object := &next.OCIManagedControlPlane{ObjectMeta: metav1.ObjectMeta{GenerateName: "invalid-version-", Namespace: namespace.Name}, Spec: next.OCIManagedControlPlaneSpec{Version: version}}
-		err := c.Create(testContext, object)
-		g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "case %d accepted invalid version, err=%v", i, err)
-	}
-	for _, version := range []string{"v1.34.1", "v1.35.0-alpha.1+build.2"} {
-		object := &next.OCIManagedControlPlane{ObjectMeta: metav1.ObjectMeta{GenerateName: "valid-version-", Namespace: namespace.Name}, Spec: next.OCIManagedControlPlaneSpec{Version: ptr.To(version)}}
-		g.Expect(c.Create(testContext, object)).To(Succeed())
-	}
 	for _, version := range []*string{nil, ptr.To("")} {
-		template := &next.OCIManagedControlPlaneTemplate{ObjectMeta: metav1.ObjectMeta{GenerateName: "template-", Namespace: namespace.Name}, Spec: next.OCIManagedControlPlaneTemplateSpec{Template: next.OCIManagedControlPlaneTemplateResource{ObjectMeta: clusterv1.ObjectMeta{Labels: map[string]string{"intent": "kept"}}, Spec: next.OCIManagedControlPlaneSpec{Version: version}}}}
+		template := &next.OCIManagedControlPlaneTemplate{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "template-", Namespace: namespace.Name},
+		}
+		template.Spec.Template.ObjectMeta.Labels = map[string]string{"intent": "kept"}
+		template.Spec.Template.Spec.Version = version
 		g.Expect(c.Create(testContext, template)).To(Succeed())
 	}
 	cluster := &next.OCICluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: namespace.Name}, Spec: next.OCIClusterSpec{CompartmentId: "compartment"}, Status: next.OCIClusterStatus{Ready: true, Initialization: next.OCIClusterInitializationStatus{Provisioned: ptr.To(true)}}}

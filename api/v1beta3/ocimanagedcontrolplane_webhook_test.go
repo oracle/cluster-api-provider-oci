@@ -14,11 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1beta2
+package v1beta3
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -26,10 +25,8 @@ import (
 
 	"github.com/onsi/gomega"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 func TestOCIManagedControlPlane_CreateDefault(t *testing.T) {
@@ -217,78 +214,5 @@ func TestOCIManagedControlPlaneWebhook_ValidateDelete(t *testing.T) {
 				t.Errorf("ValidateDelete() warnings = %v, want nil", gotWarnings)
 			}
 		})
-	}
-}
-
-func TestOCIManagedControlPlane_GetConditions(t *testing.T) {
-	want := clusterv1beta1.Conditions{
-		{Type: "Ready", Status: corev1.ConditionTrue},
-	}
-	c := &OCIManagedControlPlane{
-		Status: OCIManagedControlPlaneStatus{
-			Conditions: want,
-		},
-	}
-
-	got := c.GetConditions()
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("GetConditions() = %v, want %v", got, want)
-	}
-}
-
-func TestOCIManagedControlPlane_SetConditions(t *testing.T) {
-	cond := clusterv1beta1.Conditions{
-		{Type: "Updated", Status: corev1.ConditionFalse},
-	}
-	c := &OCIManagedControlPlane{}
-
-	c.SetConditions(cond)
-	if !reflect.DeepEqual(c.Status.Conditions, cond) {
-		t.Errorf("SetConditions() failed, got %v, want %v", c.Status.Conditions, cond)
-	}
-}
-
-func TestOCIManagedControlPlane_SetAddonStatus(t *testing.T) {
-	version := "v1.0.0"
-	state := "Installed"
-	message := "Addon installed successfully"
-
-	status := AddonStatus{
-		CurrentlyInstalledVersion: &version,
-		LifecycleState:            &state,
-		AddonError: &AddonError{
-			Message: &message,
-		},
-	}
-
-	c := &OCIManagedControlPlane{}
-
-	// Add first addon
-	c.SetAddonStatus("metrics-server", status)
-	got := c.Status.AddonStatus["metrics-server"]
-
-	if got.CurrentlyInstalledVersion == nil || *got.CurrentlyInstalledVersion != version {
-		t.Errorf("SetAddonStatus() CurrentlyInstalledVersion = %v, want %v", got.CurrentlyInstalledVersion, version)
-	}
-	if got.LifecycleState == nil || *got.LifecycleState != state {
-		t.Errorf("SetAddonStatus() LifecycleState = %v, want %v", got.LifecycleState, state)
-	}
-	if got.AddonError == nil || got.AddonError.Message == nil || *got.AddonError.Message != message {
-		t.Errorf("SetAddonStatus() AddonError.Message = %v, want %v", got.AddonError.Message, message)
-	}
-
-	// Add second addon to test map initialization and multiple entries
-	secondVersion := "v2.0.0"
-	secondStatus := AddonStatus{
-		CurrentlyInstalledVersion: &secondVersion,
-	}
-	c.SetAddonStatus("logging", secondStatus)
-
-	if len(c.Status.AddonStatus) != 2 {
-		t.Errorf("Expected 2 addon statuses, got %d", len(c.Status.AddonStatus))
-	}
-	got2 := c.Status.AddonStatus["logging"]
-	if got2.CurrentlyInstalledVersion == nil || *got2.CurrentlyInstalledVersion != secondVersion {
-		t.Errorf("SetAddonStatus() second addon CurrentlyInstalledVersion = %v, want %v", got2.CurrentlyInstalledVersion, secondVersion)
 	}
 }

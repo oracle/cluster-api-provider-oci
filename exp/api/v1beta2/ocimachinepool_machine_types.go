@@ -83,7 +83,6 @@ type OCIMachinePoolMachineV1Beta2Status struct {
 
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
-// +kubebuilder:storageversion
 
 type OCIMachinePoolMachine struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -94,7 +93,6 @@ type OCIMachinePoolMachine struct {
 }
 
 // +kubebuilder:object:root=true
-// +kubebuilder:storageversion
 
 // OCIMachinePoolMachineList contains a list of OCIMachinePoolMachine.
 type OCIMachinePoolMachineList struct {

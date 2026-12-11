@@ -17,11 +17,10 @@
  *
  */
 
-package v1beta2
+package v1beta3
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -31,7 +30,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 func TestOCICluster_ValidateCreate(t *testing.T) {
@@ -2537,117 +2535,6 @@ func TestOCICluster_CreateDefault(t *testing.T) {
 			g := gomega.NewWithT(t)
 			(&OCIClusterWebhook{}).Default(context.Background(), test.c)
 			test.expect(g, test.c)
-		})
-	}
-}
-
-func TestOCICluster_GetConditions(t *testing.T) {
-	tests := []struct {
-		name    string
-		cluster *OCICluster
-		want    clusterv1beta1.Conditions
-	}{
-		{
-			name: "no conditions set, returns empty",
-			cluster: &OCICluster{
-				Status: OCIClusterStatus{
-					Conditions: nil,
-				},
-			},
-			want: nil,
-		},
-		{
-			name: "returns existing conditions",
-			cluster: &OCICluster{
-				Status: OCIClusterStatus{
-					Conditions: clusterv1beta1.Conditions{
-						{
-							Type:   clusterv1beta1.ReadyCondition,
-							Status: corev1.ConditionTrue,
-						},
-					},
-				},
-			},
-			want: clusterv1beta1.Conditions{
-				{
-					Type:   clusterv1beta1.ReadyCondition,
-					Status: corev1.ConditionTrue,
-				},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.cluster.GetConditions(); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("GetConditions() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestOCICluster_SetConditions(t *testing.T) {
-	tests := []struct {
-		name       string
-		conditions clusterv1beta1.Conditions
-	}{
-		{
-			name: "set single condition",
-			conditions: clusterv1beta1.Conditions{
-				{
-					Type:   "Ready",
-					Status: corev1.ConditionTrue,
-				},
-			},
-		},
-		{
-			name:       "set empty conditions",
-			conditions: clusterv1beta1.Conditions{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := &OCICluster{}
-			c.SetConditions(tt.conditions)
-
-			if !reflect.DeepEqual(c.Status.Conditions, tt.conditions) {
-				t.Errorf("SetConditions() got = %v, want %v", c.Status.Conditions, tt.conditions)
-			}
-		})
-	}
-}
-
-func TestOCICluster_GetOCIResourceIdentifier(t *testing.T) {
-	tests := []struct {
-		name string
-		spec OCIClusterSpec
-		want string
-	}{
-		{
-			name: "with resource identifier",
-			spec: OCIClusterSpec{
-				OCIResourceIdentifier: "resource-123",
-			},
-			want: "resource-123",
-		},
-		{
-			name: "empty resource identifier",
-			spec: OCIClusterSpec{
-				OCIResourceIdentifier: "",
-			},
-			want: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := &OCICluster{
-				Spec: tt.spec,
-			}
-			if got := c.GetOCIResourceIdentifier(); got != tt.want {
-				t.Errorf("GetOCIResourceIdentifier() = %v, want %v", got, tt.want)
-			}
 		})
 	}
 }

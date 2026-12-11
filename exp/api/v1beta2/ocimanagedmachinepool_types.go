@@ -251,7 +251,6 @@ type OCIManagedMachinePoolV1Beta2Status struct {
 
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
-// +kubebuilder:storageversion
 
 // OCIManagedMachinePool is the Schema for the ocimanagedmachinepool API.
 type OCIManagedMachinePool struct {
@@ -263,7 +262,6 @@ type OCIManagedMachinePool struct {
 }
 
 //+kubebuilder:object:root=true
-// +kubebuilder:storageversion
 
 // OCIManagedMachinePoolList contains a list of OCIManagedMachinePool.
 type OCIManagedMachinePoolList struct {

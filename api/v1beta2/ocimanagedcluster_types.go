@@ -110,7 +110,6 @@ type OCIManagedClusterV1Beta2Status struct {
 
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
-// +kubebuilder:storageversion
 
 // OCIManagedCluster is the Schema for the ocimanagedclusters API.
 type OCIManagedCluster struct {
@@ -122,7 +121,6 @@ type OCIManagedCluster struct {
 }
 
 //+kubebuilder:object:root=true
-// +kubebuilder:storageversion
 
 // OCIManagedClusterList contains a list of OCIManagedCluster.
 type OCIManagedClusterList struct {

@@ -75,7 +75,7 @@ type OCIMachinePoolMachineStatus struct {
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 
-// +kubebuilder:unservedversion
+// +kubebuilder:storageversion
 type OCIMachinePoolMachine struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

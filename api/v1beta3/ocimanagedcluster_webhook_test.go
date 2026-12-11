@@ -17,13 +17,12 @@
  *
  */
 
-package v1beta2
+package v1beta3
 
 import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/onsi/gomega"
 	. "github.com/onsi/gomega"
@@ -31,7 +30,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 func TestOCIManagedCluster_ValidateCreate(t *testing.T) {
@@ -822,50 +820,5 @@ func TestOCIManagedCluster_CreateDefault(t *testing.T) {
 			(&OCIManagedClusterWebhook{}).Default(context.Background(), test.c)
 			test.expect(g, test.c)
 		})
-	}
-}
-
-func TestOCIManagedCluster_GetConditions(t *testing.T) {
-	cond := clusterv1beta1.Condition{
-		Type:               "Ready",
-		Status:             corev1.ConditionTrue,
-		LastTransitionTime: metav1.NewTime(time.Now()),
-		Reason:             "TestReason",
-		Message:            "TestMessage",
-	}
-
-	cluster := &OCIManagedCluster{
-		Status: OCIManagedClusterStatus{
-			Conditions: clusterv1beta1.Conditions{cond},
-		},
-	}
-
-	got := cluster.GetConditions()
-	if len(got) != 1 {
-		t.Errorf("GetConditions returned wrong length, got %d, want 1", len(got))
-	}
-	if got[0].Type != cond.Type || got[0].Status != cond.Status || got[0].Reason != cond.Reason || got[0].Message != cond.Message {
-		t.Errorf("GetConditions returned %+v, want %+v", got[0], cond)
-	}
-}
-
-func TestOCIManagedCluster_SetConditions(t *testing.T) {
-	cond := clusterv1beta1.Condition{
-		Type:               "Ready",
-		Status:             corev1.ConditionTrue,
-		LastTransitionTime: metav1.NewTime(time.Now()),
-		Reason:             "TestReason",
-		Message:            "TestMessage",
-	}
-
-	cluster := &OCIManagedCluster{}
-
-	cluster.SetConditions(clusterv1beta1.Conditions{cond})
-
-	if len(cluster.Status.Conditions) != 1 {
-		t.Errorf("SetConditions failed, expected 1 condition, got %d", len(cluster.Status.Conditions))
-	}
-	if cluster.Status.Conditions[0].Type != cond.Type || cluster.Status.Conditions[0].Status != cond.Status {
-		t.Errorf("SetConditions stored wrong condition %+v, want %+v", cluster.Status.Conditions[0], cond)
 	}
 }

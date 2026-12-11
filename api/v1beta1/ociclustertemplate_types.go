@@ -18,7 +18,7 @@ package v1beta1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 // OCIClusterTemplateSpec defines the desired state of OCIClusterTemplate.
@@ -55,7 +55,7 @@ func init() {
 type OCIClusterTemplateResource struct {
 	// ObjectMeta supplies labels and annotations for generated objects.
 	// +optional
-	ObjectMeta clusterv1.ObjectMeta `json:"metadata,omitempty,omitzero"`
+	ObjectMeta clusterv1beta1.ObjectMeta `json:"metadata,omitempty,omitzero"`
 
 	Spec OCIClusterSpec `json:"spec"`
 }

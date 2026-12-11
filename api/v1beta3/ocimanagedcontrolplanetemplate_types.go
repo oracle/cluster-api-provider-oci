@@ -18,7 +18,7 @@ package v1beta3
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 // OCIManagedControlPlaneTemplateSpec defines the desired state of OCIManagedControlPlaneTemplate.
@@ -30,7 +30,7 @@ type OCIManagedControlPlaneTemplateSpec struct {
 // +kubebuilder:resource:path=ocimanagedcontrolplanetemplates,scope=Namespaced,categories=cluster-api
 
 // OCIManagedControlPlaneTemplate is the Schema for the OCIManagedControlPlaneTemplates API.
-// +kubebuilder:unservedversion
+// +kubebuilder:storageversion
 type OCIManagedControlPlaneTemplate struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -56,7 +56,7 @@ func init() {
 type OCIManagedControlPlaneTemplateResource struct {
 	// ObjectMeta supplies labels and annotations for objects generated from this template.
 	// +optional
-	ObjectMeta clusterv1.ObjectMeta `json:"metadata,omitempty,omitzero"`
+	ObjectMeta clusterv1beta1.ObjectMeta `json:"metadata,omitempty,omitzero"`
 
 	Spec OCIManagedControlPlaneSpec `json:"spec"`
 }

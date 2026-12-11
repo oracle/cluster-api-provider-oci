@@ -55,7 +55,7 @@ func TestConditionsBridgeAPI(t *testing.T) {
 		crd, err := crdClient.ApiextensionsV1().CustomResourceDefinitions().Get(testContext, name, metav1.GetOptions{})
 		g.Expect(err).NotTo(HaveOccurred())
 		// Envtest wires the manager's conversion webhook for convertible types.
-		// With v1beta2 storage, every v1beta1 request exercises that webhook.
+		// With v1beta3 storage, requests through both older versions exercise that webhook.
 		g.Expect(crd.Spec.Conversion).NotTo(BeNil())
 		g.Expect(crd.Spec.Conversion.Strategy).To(Equal(apiextensionsv1.WebhookConverter))
 		var storageVersions []string
@@ -64,7 +64,7 @@ func TestConditionsBridgeAPI(t *testing.T) {
 				storageVersions = append(storageVersions, version.Name)
 			}
 		}
-		g.Expect(storageVersions).To(Equal([]string{"v1beta2"}))
+		g.Expect(storageVersions).To(Equal([]string{"v1beta3"}))
 	}
 
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "conditions-bridge-"}}

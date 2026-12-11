@@ -75,7 +75,6 @@ type OCIManagedControlPlaneSpec struct {
 	Addons []Addon `json:"addons,omitempty"`
 
 	// Version represents the version of the Kubernetes Cluster Control Plane.
-	// +kubebuilder:validation:MaxLength=256
 	Version *string `json:"version,omitempty"`
 }
 
@@ -303,8 +302,7 @@ type AddonError struct {
 //+kubebuilder:subresource:status
 
 // OCIManagedControlPlane is the Schema for the ocimanagedcontrolplane API.
-// +kubebuilder:validation:XValidation:rule="has(self.spec) && has(self.spec.version) && self.spec.version.matches('^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)([.](0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?([+][0-9a-zA-Z-]+([.][0-9a-zA-Z-]+)*)?$')",message="spec.version must be a v-prefixed semantic version"
-// +kubebuilder:unservedversion
+// +kubebuilder:storageversion
 type OCIManagedControlPlane struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

@@ -27,6 +27,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	infrav1 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	native "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	cloudutil "github.com/oracle/cluster-api-provider-oci/cloud/util"
 	"github.com/oracle/cluster-api-provider-oci/controllers"
 	expinfrav1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
@@ -81,6 +82,13 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 	}}
 	g.Expect(c.Create(testContext, object)).To(Succeed())
 	t.Cleanup(func() { deleteAndIgnoreNotFound(t, object) })
+	// Seed a native milestone that cannot be inferred from the later Ready=true flag.
+	key := client.ObjectKeyFromObject(object)
+	hub := &native.OCIMachine{}
+	g.Expect(c.Get(testContext, key, hub)).To(Succeed())
+	beforeMilestone := hub.DeepCopy()
+	hub.Status.Initialization.Provisioned = ptr.To(false)
+	g.Expect(c.Status().Patch(testContext, hub, client.MergeFrom(beforeMilestone))).To(Succeed())
 	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(object), object)).To(Succeed())
 	helper, err := v1beta1patch.NewHelper(object, c)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -125,6 +133,11 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 		expectModernHealth(g, stored, "Ready", metav1.ConditionTrue)
 		g.Expect(standard.Get(stored, "Ready").ObservedGeneration).To(Equal(object.Generation))
 	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+	g.Expect(c.Get(testContext, key, hub)).To(Succeed())
+	g.Expect(hub.Status.Initialization.Provisioned).To(Equal(ptr.To(false)))
+	g.Expect(hub.Status.Ready).To(BeTrue())
+	g.Expect(hub.Status.Conditions).To(ContainElement(HaveField("Type", "OtherControllerReady")))
+	g.Expect(hub.Status.Conditions).To(ContainElement(HaveField("Type", string(infrav1.InstanceReadyCondition))))
 }
 
 func TestPoolMemberProducerPreservesLegacyReadiness(t *testing.T) {
@@ -255,9 +268,10 @@ func TestMissingMachinePrerequisitesDoNotPublishConditions(t *testing.T) {
 	}
 	g.Consistently(func(g Gomega) {
 		for _, object := range objects {
-			stored := &infrav1.OCIMachine{}
+			stored := &native.OCIMachine{}
 			g.Expect(c.Get(testContext, client.ObjectKeyFromObject(object), stored)).To(Succeed())
-			g.Expect(stored.Status.V1Beta2).To(BeNil())
+			g.Expect(stored.Status.Initialization.Provisioned).To(BeNil())
+			g.Expect(stored.Status.Deprecated).To(BeNil())
 			g.Expect(stored.Status.Conditions).To(BeEmpty())
 			g.Expect(stored.Finalizers).To(BeEmpty())
 		}

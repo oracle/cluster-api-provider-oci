@@ -39,12 +39,12 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	controllerenvtest "sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	crconversion "sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
 )
 
-// Exercise v3 status and template round trips in isolation with v2 storage.
-// The released CRDs keep v3 unserved.
+// Exercise both served spokes against the released v1beta3 storage configuration.
 func TestV1Beta3ConversionBridge(t *testing.T) {
 	g := NewWithT(t)
 	repositoryRoot, err := filepath.Abs(filepath.Join("..", ".."))
@@ -71,13 +71,16 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 				storage = append(storage, version.Name)
 			}
 			if version.Name == "v1beta3" {
-				g.Expect(version.Served).To(BeFalse(), crd.Name)
-				g.Expect(version.Storage).To(BeFalse(), crd.Name)
-				version.Served = true
+				g.Expect(version.Served).To(BeTrue(), crd.Name)
+				g.Expect(version.Storage).To(BeTrue(), crd.Name)
 				kinds = append(kinds, crd.Spec.Names.Kind)
 			}
 		}
-		g.Expect(storage).To(Equal([]string{"v1beta2"}), crd.Name)
+		if crd.Spec.Names.Kind == "OCIClusterIdentity" {
+			g.Expect(storage).To(Equal([]string{"v1beta2"}), crd.Name)
+		} else {
+			g.Expect(storage).To(Equal([]string{"v1beta3"}), crd.Name)
+		}
 	}
 	g.Expect(definitions).To(HaveLen(14))
 	g.Expect(kinds).To(HaveLen(13))
@@ -105,12 +108,20 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 			name := fmt.Sprintf("object-%d", index)
 			source := bridgeObject(kind, "v1beta3", namespace.Name, name)
 			source.Object["status"] = bridgeStatus(kind, true, "Forged")
+			if strings.HasSuffix(kind, "Template") {
+				g.Expect(unstructured.SetNestedMap(source.Object, map[string]any{}, "spec", "template", "metadata")).To(Succeed())
+			}
 			g.Expect(apiClient.Create(testContext, source)).To(Succeed())
 			key := client.ObjectKeyFromObject(source)
 			uid := source.GetUID()
 			current := bridgeObject(kind, "v1beta3", namespace.Name, name)
 			g.Expect(apiClient.Get(testContext, key, current)).To(Succeed())
 			if strings.HasSuffix(kind, "Template") {
+				for _, version := range []string{"v1beta1", "v1beta2"} {
+					t.Run(version+"/template-metadata", func(t *testing.T) {
+						testLegacyTemplateMetadata(t, apiClient, kind, version, namespace.Name, name)
+					})
+				}
 				originalGeneration := current.GetGeneration()
 				g.Expect(unstructured.SetNestedStringMap(current.Object, map[string]string{"team": "platform", "edited": "true"}, "spec", "template", "metadata", "labels")).To(Succeed())
 				g.Expect(unstructured.SetNestedStringMap(current.Object, map[string]string{"change": "metadata-only"}, "spec", "template", "metadata", "annotations")).To(Succeed())
@@ -170,7 +181,7 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 					g.Expect(addon).To(BeEmpty())
 				}
 				// /status discards this metadata write. Initialization and addon state must
-				// therefore survive in typed v2 status rather than the stale snapshot.
+				// therefore survive in typed status across older-version reads and writes.
 				current.Object["status"] = bridgeStatus(kind, true, "Observed")
 				annotations := current.GetAnnotations()
 				if annotations == nil {
@@ -244,6 +255,61 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 	}
 }
 
+func TestLegacyTemplateMetadataCanBeRecreatedThroughStorageAPI(t *testing.T) {
+	g := NewWithT(t)
+	repositoryRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	g.Expect(err).NotTo(HaveOccurred())
+	definitions, err := renderedCAPOCICRDs(repositoryRoot)
+	g.Expect(err).NotTo(HaveOccurred(), "run make kustomize before integration tests")
+	var templates []*apiextensionsv1.CustomResourceDefinition
+	for _, crd := range definitions {
+		if strings.HasSuffix(crd.Spec.Names.Kind, "Template") && crd.Spec.Conversion == nil {
+			templates = append(templates, crd)
+		}
+	}
+	g.Expect(templates).To(HaveLen(4))
+
+	// Keep the rendered default conversion strategy. The CAPOCI envtest helper
+	// installs conversion webhooks and would omit empty metadata during conversion.
+	isolated := &controllerenvtest.Environment{
+		CRDInstallOptions: controllerenvtest.CRDInstallOptions{CRDs: templates},
+	}
+	config, err := isolated.Start()
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { g.Expect(isolated.Stop()).To(Succeed()) })
+	apiClient, err := client.New(config, client.Options{})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	sourceNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "move-source"}}
+	targetNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "move-target"}}
+	g.Expect(apiClient.Create(testContext, sourceNamespace)).To(Succeed())
+	g.Expect(apiClient.Create(testContext, targetNamespace)).To(Succeed())
+	for _, crd := range templates {
+		kind := crd.Spec.Names.Kind
+		for _, version := range []string{"v1beta1", "v1beta2"} {
+			t.Run(kind+"/"+version, func(t *testing.T) {
+				g := NewWithT(t)
+				name := "empty-metadata-" + version
+				legacy := bridgeObject(kind, version, sourceNamespace.Name, name)
+				g.Expect(unstructured.SetNestedMap(legacy.Object, map[string]any{}, "spec", "template", "metadata")).To(Succeed())
+				g.Expect(apiClient.Create(testContext, legacy)).To(Succeed())
+
+				// clusterctl move reads and recreates the spec via the storage API.
+				stored := bridgeObject(kind, "v1beta3", sourceNamespace.Name, name)
+				g.Expect(apiClient.Get(testContext, client.ObjectKeyFromObject(legacy), stored)).To(Succeed())
+				metadata, found, err := unstructured.NestedMap(stored.Object, "spec", "template", "metadata")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(found).To(BeTrue())
+				g.Expect(metadata).To(BeEmpty())
+
+				recreated := bridgeObject(kind, "v1beta3", targetNamespace.Name, name)
+				recreated.Object["spec"] = stored.Object["spec"]
+				g.Expect(apiClient.Create(testContext, recreated)).To(Succeed())
+			})
+		}
+	}
+}
+
 func TestLegacyControlPlaneAddonStatus(t *testing.T) {
 	g := NewWithT(t)
 	c, err := client.New(testEnvironment.Config, client.Options{Scheme: testEnvironment.GetScheme()})
@@ -312,6 +378,136 @@ func TestLegacyControlPlaneAddonStatus(t *testing.T) {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(found).To(Equal(tc.wantVersion != ""))
 			g.Expect(version).To(Equal(tc.wantVersion))
+		})
+	}
+}
+
+func TestMachineMetadataRoundTripsWithoutDuplicatingUserData(t *testing.T) {
+	g := NewWithT(t)
+	c, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "machine-metadata-"}}
+	g.Expect(c.Create(testContext, ns)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, ns) })
+
+	for _, version := range []string{"v1beta1", "v1beta2"} {
+		t.Run(version, func(t *testing.T) {
+			g := NewWithT(t)
+			machine := bridgeObject("OCIMachine", version, ns.Name, "machine-"+version)
+			metadata := map[string]string{"user_data": strings.Repeat("a", 120*1024), "hostname": "original"}
+			g.Expect(unstructured.SetNestedStringMap(machine.Object, metadata, "spec", "metadata")).To(Succeed())
+			applied, err := json.Marshal(machine.Object)
+			g.Expect(err).NotTo(HaveOccurred())
+			annotations := machine.GetAnnotations()
+			annotations[corev1.LastAppliedConfigAnnotation] = string(applied)
+			machine.SetAnnotations(annotations)
+			g.Expect(c.Create(testContext, machine)).To(Succeed())
+			key := client.ObjectKeyFromObject(machine)
+			g.Expect(c.Get(testContext, key, machine)).To(Succeed())
+
+			// A full spec snapshot would push this patch past the annotation size limit.
+			before := machine.DeepCopy()
+			annotations = machine.GetAnnotations()
+			note := strings.Repeat("b", 32*1024)
+			annotations["example.com/note"] = note
+			machine.SetAnnotations(annotations)
+			g.Expect(c.Patch(testContext, machine, client.MergeFrom(before))).To(Succeed())
+			g.Expect(c.Get(testContext, key, machine)).To(Succeed())
+			g.Expect(machine.GetAnnotations()).NotTo(HaveKey(utilconversion.DataAnnotation))
+			got, _, err := unstructured.NestedStringMap(machine.Object, "spec", "metadata")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(got).To(Equal(metadata))
+			stored := &v3.OCIMachine{}
+			g.Expect(c.Get(testContext, key, stored)).To(Succeed())
+			g.Expect(stored.Spec.Metadata).To(Equal(metadata))
+			g.Expect(stored.Annotations).To(HaveKeyWithValue("example.com/note", note))
+			g.Expect(stored.Annotations).To(HaveKeyWithValue(corev1.LastAppliedConfigAnnotation, string(applied)))
+			g.Expect(stored.Annotations).NotTo(HaveKey(utilconversion.DataAnnotation))
+
+			before = machine.DeepCopy()
+			metadata["hostname"] = "edited"
+			g.Expect(unstructured.SetNestedStringMap(machine.Object, metadata, "spec", "metadata")).To(Succeed())
+			g.Expect(c.Patch(testContext, machine, client.MergeFrom(before))).To(Succeed())
+			g.Expect(c.Get(testContext, key, stored)).To(Succeed())
+			g.Expect(stored.Spec.Metadata).To(Equal(metadata))
+
+			before = machine.DeepCopy()
+			unstructured.RemoveNestedField(machine.Object, "spec", "metadata")
+			g.Expect(c.Patch(testContext, machine, client.MergeFrom(before))).To(Succeed())
+			stored = &v3.OCIMachine{}
+			g.Expect(c.Get(testContext, key, stored)).To(Succeed())
+			g.Expect(stored.Spec.Metadata).To(BeEmpty())
+		})
+	}
+}
+
+func TestLargeOKEAddonConfigurationThroughAdmission(t *testing.T) {
+	g := NewWithT(t)
+	c, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "large-oke-addons-"}}
+	g.Expect(c.Create(testContext, ns)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, ns) })
+	addons := []interface{}{map[string]interface{}{"name": "example", "configurations": []interface{}{map[string]interface{}{"key": "config", "value": strings.Repeat("x", 140000)}}}}
+	for _, version := range []string{"v1beta2", "v1beta3"} {
+		t.Run(version, func(t *testing.T) {
+			g := NewWithT(t)
+			object := bridgeObject("OCIManagedControlPlane", version, ns.Name, "large-"+version)
+			g.Expect(unstructured.SetNestedSlice(object.Object, addons, "spec", "addons")).To(Succeed())
+			applied, err := json.Marshal(object.Object)
+			g.Expect(err).NotTo(HaveOccurred())
+			annotations := object.GetAnnotations()
+			annotations[corev1.LastAppliedConfigAnnotation] = string(applied)
+			object.SetAnnotations(annotations)
+			g.Expect(c.Create(testContext, object)).To(Succeed())
+			for _, viewVersion := range []string{"v1beta2", "v1beta3"} {
+				view := bridgeObject(object.GetKind(), viewVersion, ns.Name, object.GetName())
+				g.Expect(c.Get(testContext, client.ObjectKeyFromObject(object), view)).To(Succeed())
+				got, _, err := unstructured.NestedSlice(view.Object, "spec", "addons")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(got).To(Equal(addons))
+				g.Expect(view.GetAnnotations()).NotTo(HaveKey(utilconversion.DataAnnotation))
+				options, _, err := unstructured.NestedSlice(view.Object, "spec", "clusterPodNetworkOptions")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(options).To(ContainElement(HaveKeyWithValue("cniType", "OCI_VCN_IP_NATIVE")))
+			}
+		})
+	}
+}
+
+func testLegacyTemplateMetadata(t *testing.T, apiClient client.Client, kind, version, namespace, name string) {
+	t.Helper()
+	labels := map[string]interface{}{"team": "platform"}
+	annotations := map[string]interface{}{"example.com/owner": "infra"}
+	for _, tc := range []struct {
+		name     string
+		metadata map[string]interface{}
+	}{
+		{name: "omitted"},
+		{name: "empty", metadata: map[string]interface{}{}},
+		{name: "populated", metadata: map[string]interface{}{"labels": labels, "annotations": annotations}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			object := bridgeObject(kind, version, namespace, name+"-"+version+"-"+tc.name)
+			if tc.metadata == nil {
+				unstructured.RemoveNestedField(object.Object, "spec", "template", "metadata")
+			} else {
+				g.Expect(unstructured.SetNestedMap(object.Object, tc.metadata, "spec", "template", "metadata")).To(Succeed())
+			}
+			g.Expect(apiClient.Create(testContext, object)).To(Succeed())
+
+			for _, readVersion := range []string{"v1beta3", version} {
+				read := bridgeObject(kind, readVersion, namespace, object.GetName())
+				g.Expect(apiClient.Get(testContext, client.ObjectKeyFromObject(object), read)).To(Succeed())
+				metadata, _, err := unstructured.NestedMap(read.Object, "spec", "template", "metadata")
+				g.Expect(err).NotTo(HaveOccurred())
+				if len(tc.metadata) == 0 {
+					g.Expect(metadata).To(BeEmpty())
+				} else {
+					g.Expect(metadata).To(Equal(tc.metadata))
+				}
+			}
 		})
 	}
 }

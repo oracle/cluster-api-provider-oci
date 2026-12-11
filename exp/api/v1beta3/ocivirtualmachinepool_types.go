@@ -126,7 +126,7 @@ type OCIVirtualMachinePoolStatus struct {
 //+kubebuilder:subresource:status
 
 // OCIVirtualMachinePool is the Schema for the ocivirtualmachinepool API.
-// +kubebuilder:unservedversion
+// +kubebuilder:storageversion
 type OCIVirtualMachinePool struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

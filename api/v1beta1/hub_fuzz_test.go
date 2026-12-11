@@ -31,7 +31,7 @@ func bridgeFuzzers() []interface{} {
 		func(obj *metav1.ObjectMeta, c randfill.Continue) {
 			*obj = metav1.ObjectMeta{Name: "resource", Namespace: "default", UID: "resource-uid", Annotations: map[string]string{"ordinary": "retained"}, Labels: map[string]string{"ordinary": "retained"}}
 		},
-		func(obj *clusterv1.ObjectMeta, c randfill.Continue) {
+		func(obj *clusterv1beta1.ObjectMeta, c randfill.Continue) {
 			c.FillNoCustom(obj)
 			if len(obj.Labels) == 0 {
 				obj.Labels = nil

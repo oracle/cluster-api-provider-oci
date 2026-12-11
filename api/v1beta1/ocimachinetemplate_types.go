@@ -18,7 +18,7 @@ package v1beta1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 // OCIMachineTemplateSpec defines the desired state of OCIMachineTemplate.
@@ -30,7 +30,7 @@ type OCIMachineTemplateSpec struct {
 type OCIMachineTemplateResource struct {
 	// ObjectMeta supplies labels and annotations for generated objects.
 	// +optional
-	ObjectMeta clusterv1.ObjectMeta `json:"metadata,omitempty,omitzero"`
+	ObjectMeta clusterv1beta1.ObjectMeta `json:"metadata,omitempty,omitzero"`
 
 	// Spec is the specification of the desired behavior of the machine.
 	Spec OCIMachineSpec `json:"spec"`

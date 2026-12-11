@@ -209,7 +209,9 @@ func Convert_v1beta3_OCIMachinePool_To_v1beta2_OCIMachinePool(in *v1beta3.OCIMac
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0 && out.Status.FailureReason == nil && out.Status.FailureMessage == nil
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIManagedMachinePool_To_v1beta3_OCIManagedMachinePool(in *OCIManagedMachinePool, out *v1beta3.OCIManagedMachinePool, s conversion.Scope) error {
@@ -237,7 +239,9 @@ func Convert_v1beta3_OCIManagedMachinePool_To_v1beta2_OCIManagedMachinePool(in *
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0 && out.Status.FailureReason == nil && len(out.Status.FailureMessages) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIVirtualMachinePool_To_v1beta3_OCIVirtualMachinePool(in *OCIVirtualMachinePool, out *v1beta3.OCIVirtualMachinePool, s conversion.Scope) error {
@@ -265,7 +269,9 @@ func Convert_v1beta3_OCIVirtualMachinePool_To_v1beta2_OCIVirtualMachinePool(in *
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0 && out.Status.FailureReason == nil && len(out.Status.FailureMessages) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIMachinePoolMachine_To_v1beta3_OCIMachinePoolMachine(in *OCIMachinePoolMachine, out *v1beta3.OCIMachinePoolMachine, s conversion.Scope) error {
@@ -293,7 +299,9 @@ func Convert_v1beta3_OCIMachinePoolMachine_To_v1beta2_OCIMachinePoolMachine(in *
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	return preserve.MarshalSnapshot(in, out)
+	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
+	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	return preserve.MarshalSnapshot(out, nil, status)
 }
 
 func Convert_v1beta2_OCIManagedMachinePoolTemplate_To_v1beta3_OCIManagedMachinePoolTemplate(in *OCIManagedMachinePoolTemplate, out *v1beta3.OCIManagedMachinePoolTemplate, s conversion.Scope) error {

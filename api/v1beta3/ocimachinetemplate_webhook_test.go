@@ -14,16 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1beta2
+package v1beta3
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -184,81 +182,6 @@ func TestOCIMachineTemplate_ValidateUpdate(t *testing.T) {
 			} else {
 				_, err := (&OCIMachineTemplateWebhook{}).ValidateUpdate(context.Background(), nil, test.inputTemplate)
 				g.Expect(err).To(gomega.Succeed())
-			}
-		})
-	}
-}
-
-func TestOCIMachine_GetConditions(t *testing.T) {
-	tests := []struct {
-		name       string
-		conditions clusterv1beta1.Conditions
-	}{
-		{
-			name: "non-empty conditions",
-			conditions: clusterv1beta1.Conditions{
-				{
-					Type:   "Ready",
-					Status: corev1.ConditionTrue,
-				},
-				{
-					Type:   "Provisioned",
-					Status: corev1.ConditionFalse,
-				},
-			},
-		},
-		{
-			name:       "empty conditions",
-			conditions: clusterv1beta1.Conditions{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := &OCIMachine{
-				Status: OCIMachineStatus{
-					Conditions: tt.conditions,
-				},
-			}
-
-			if got := m.GetConditions(); !reflect.DeepEqual(got, tt.conditions) {
-				t.Errorf("GetConditions() = %v, want %v", tt.conditions, tt.conditions)
-			}
-		})
-	}
-}
-
-func TestOCIMachine_SetConditions(t *testing.T) {
-	tests := []struct {
-		name       string
-		conditions clusterv1beta1.Conditions
-	}{
-		{
-			name: "set non-empty conditions",
-			conditions: clusterv1beta1.Conditions{
-				{
-					Type:   "Ready",
-					Status: corev1.ConditionTrue,
-				},
-				{
-					Type:   "Provisioned",
-					Status: corev1.ConditionFalse,
-				},
-			},
-		},
-		{
-			name:       "set empty conditions",
-			conditions: clusterv1beta1.Conditions{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := &OCIMachine{}
-			m.SetConditions(tt.conditions)
-
-			if !reflect.DeepEqual(m.Status.Conditions, tt.conditions) {
-				t.Errorf("SetConditions() = %v, want %v", m.Status.Conditions, tt.conditions)
 			}
 		})
 	}
