@@ -231,7 +231,11 @@ func waitForVirtualMachinePool(t *testing.T, key client.ObjectKey, replicas, mac
 		g.Expect(machines.Items).To(HaveLen(machineObjects))
 		for i := range machines.Items {
 			g.Expect(machines.Items[i].Status.Ready).To(BeTrue())
-			g.Expect(machines.Items[i].GetV1Beta2Conditions()).To(BeEmpty())
+			if machines.Items[i].DeletionTimestamp.IsZero() {
+				expectModernHealth(g, &machines.Items[i], "Ready", metav1.ConditionTrue)
+			} else {
+				expectModernHealth(g, &machines.Items[i], "Ready", metav1.ConditionFalse)
+			}
 		}
 	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 }

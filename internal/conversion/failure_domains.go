@@ -25,14 +25,17 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 )
 
-// FailureDomainsToList copies legacy keys verbatim, in stable order.
+// FailureDomainsToList copies named legacy domains in stable order.
+// An empty legacy key cannot identify a domain in the native API.
 func FailureDomainsToList(in legacy.FailureDomains) []clusterv1.FailureDomain {
 	if in == nil {
 		return nil
 	}
 	names := make([]string, 0, len(in))
 	for name := range in {
-		names = append(names, name)
+		if name != "" {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 	out := make([]clusterv1.FailureDomain, 0, len(in))

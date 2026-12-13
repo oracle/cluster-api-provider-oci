@@ -24,7 +24,7 @@ import (
 
 	"github.com/golang/mock/gomock"
 	. "github.com/onsi/gomega"
-	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	"github.com/oracle/cluster-api-provider-oci/cloud/services/base/mock_base"
@@ -38,10 +38,9 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/tools/record"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
-	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -62,12 +61,12 @@ func TestControlPlaneReconciliation(t *testing.T) {
 	teardown := func(t *testing.T, g *WithT) {
 		mockCtrl.Finish()
 	}
-	notReadyCluster := &infrastructurev1beta2.OCIManagedCluster{
+	notReadyCluster := &infrastructurev1beta3.OCIManagedCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "oci-cluster",
 			Namespace: "test",
 		},
-		Status: infrastructurev1beta2.OCIManagedClusterStatus{
+		Status: infrastructurev1beta3.OCIManagedClusterStatus{
 			Ready: false,
 		},
 	}
@@ -161,7 +160,7 @@ func TestControlPlaneReconciliationFunction(t *testing.T) {
 		r                      OCIManagedClusterControlPlaneReconciler
 		mockCtrl               *gomock.Controller
 		recorder               *record.FakeRecorder
-		ociManagedControlPlane *infrastructurev1beta2.OCIManagedControlPlane
+		ociManagedControlPlane *infrastructurev1beta3.OCIManagedControlPlane
 		okeClient              *mock_containerengine.MockClient
 		ms                     *scope.ManagedControlPlaneScope
 		baseClient             *mock_base.MockBaseClient
@@ -230,7 +229,7 @@ func TestControlPlaneReconciliationFunction(t *testing.T) {
 		{
 			name:               "control plane in creating state",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityInfo, infrastructurev1beta2.ControlPlaneNotReadyReason}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityInfo, infrastructurev1beta3.ControlPlaneNotReadyReason}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -247,7 +246,7 @@ func TestControlPlaneReconciliationFunction(t *testing.T) {
 		{
 			name:               "control plane create",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityInfo, infrastructurev1beta2.ControlPlaneNotReadyReason}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityInfo, infrastructurev1beta3.ControlPlaneNotReadyReason}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				ociManagedControlPlane.Spec.ID = nil
 				okeClient.EXPECT().ListClusters(gomock.Any(), gomock.Any()).
@@ -276,7 +275,7 @@ func TestControlPlaneReconciliationFunction(t *testing.T) {
 		{
 			name:               "control plane is created, no update",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -346,7 +345,7 @@ func TestControlPlaneReconciliationFunction(t *testing.T) {
 		{
 			name:               "control plane in created, update",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -417,7 +416,7 @@ func TestControlPlaneReconciliationFunction(t *testing.T) {
 		{
 			name:               "control plane in error state",
 			errorExpected:      true,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityError, infrastructurev1beta2.ControlPlaneProvisionFailedReason}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityError, infrastructurev1beta3.ControlPlaneProvisionFailedReason}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -477,7 +476,7 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		r                      OCIManagedClusterControlPlaneReconciler
 		mockCtrl               *gomock.Controller
 		recorder               *record.FakeRecorder
-		ociManagedControlPlane *infrastructurev1beta2.OCIManagedControlPlane
+		ociManagedControlPlane *infrastructurev1beta3.OCIManagedControlPlane
 		okeClient              *mock_containerengine.MockClient
 		ms                     *scope.ManagedControlPlaneScope
 		baseClient             *mock_base.MockBaseClient
@@ -494,8 +493,8 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		okeClient = mock_containerengine.NewMockClient(mockCtrl)
 		baseClient = mock_base.NewMockBaseClient(mockCtrl)
 		ociManagedControlPlane = getOCIManagedControlPlane()
-		v1beta2conditions.Set(ociManagedControlPlane, metav1.Condition{
-			Type:   string(infrastructurev1beta2.ControlPlaneReadyCondition),
+		conditions.Set(ociManagedControlPlane, metav1.Condition{
+			Type:   string(infrastructurev1beta3.ControlPlaneReadyCondition),
 			Status: metav1.ConditionTrue,
 			Reason: clusterv1.ReadyReason,
 		})
@@ -536,7 +535,7 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		{
 			name:               "control plane to be deleted",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityWarning, infrastructurev1beta2.ControlPlaneDeletionInProgress}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityWarning, infrastructurev1beta3.ControlPlaneDeletionInProgress}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -558,7 +557,7 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 			name:               "control plane not found",
 			expectNotFound:     true,
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneNotFoundReason, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneNotFoundReason, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -569,7 +568,7 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		{
 			name:               "control plane deleting",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityWarning, infrastructurev1beta2.ControlPlaneDeletionInProgress}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityWarning, infrastructurev1beta3.ControlPlaneDeletionInProgress}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -586,7 +585,7 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 		{
 			name:               "control plane deleted",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrastructurev1beta2.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityWarning, infrastructurev1beta2.ControlPlaneDeletedReason}},
+			conditionAssertion: []conditionAssertion{{infrastructurev1beta3.ControlPlaneReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityWarning, infrastructurev1beta3.ControlPlaneDeletedReason}},
 			testSpecificSetup: func(controlPlaneScope *scope.ManagedControlPlaneScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetCluster(gomock.Any(), gomock.Eq(oke.GetClusterRequest{
 					ClusterId: common.String("test"),
@@ -611,11 +610,11 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 			ctx := context.Background()
 			_, err := r.reconcileDelete(ctx, ms, ociManagedControlPlane)
 			if tc.expectNotFound {
-				condition := v1beta2conditions.Get(ociManagedControlPlane, string(infrastructurev1beta2.ControlPlaneReadyCondition))
+				condition := conditions.Get(ociManagedControlPlane, string(infrastructurev1beta3.ControlPlaneReadyCondition))
 				g.Expect(condition).NotTo(BeNil())
 				g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
-				g.Expect(condition.Reason).To(Equal(infrastructurev1beta2.ControlPlaneNotFoundReason))
-				g.Expect(v1beta2conditions.Get(ociManagedControlPlane, infrastructurev1beta2.ControlPlaneNotFoundReason)).To(BeNil())
+				g.Expect(condition.Reason).To(Equal(infrastructurev1beta3.ControlPlaneNotFoundReason))
+				g.Expect(conditions.Get(ociManagedControlPlane, infrastructurev1beta3.ControlPlaneNotFoundReason)).To(BeNil())
 			}
 			if len(tc.conditionAssertion) > 0 {
 				expectControlPlaneConditions(g, ociManagedControlPlane, tc.conditionAssertion)
@@ -632,14 +631,14 @@ func TestControlPlaneDeletionFunction(t *testing.T) {
 	}
 }
 
-func getControlPlanePoolWithNoOwner() *infrastructurev1beta2.OCIManagedControlPlane {
+func getControlPlanePoolWithNoOwner() *infrastructurev1beta3.OCIManagedControlPlane {
 	ociControlplane := getOCIManagedControlPlane()
 	ociControlplane.OwnerReferences = []metav1.OwnerReference{}
 	return ociControlplane
 }
 
-func getOCIManagedControlPlane() *infrastructurev1beta2.OCIManagedControlPlane {
-	return &infrastructurev1beta2.OCIManagedControlPlane{
+func getOCIManagedControlPlane() *infrastructurev1beta3.OCIManagedControlPlane {
+	return &infrastructurev1beta3.OCIManagedControlPlane{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test",
 			Namespace: "test",
@@ -660,24 +659,24 @@ func getOCIManagedControlPlane() *infrastructurev1beta2.OCIManagedControlPlane {
 				},
 			},
 		},
-		Spec: infrastructurev1beta2.OCIManagedControlPlaneSpec{
+		Spec: infrastructurev1beta3.OCIManagedControlPlaneSpec{
 			ID: common.String("test"),
-			ClusterPodNetworkOptions: []infrastructurev1beta2.ClusterPodNetworkOptions{
+			ClusterPodNetworkOptions: []infrastructurev1beta3.ClusterPodNetworkOptions{
 				{
-					CniType: infrastructurev1beta2.FlannelCNI,
+					CniType: infrastructurev1beta3.FlannelCNI,
 				},
 			},
-			ImagePolicyConfig: &infrastructurev1beta2.ImagePolicyConfig{
+			ImagePolicyConfig: &infrastructurev1beta3.ImagePolicyConfig{
 				IsPolicyEnabled: common.Bool(true),
-				KeyDetails: []infrastructurev1beta2.KeyDetails{{
+				KeyDetails: []infrastructurev1beta3.KeyDetails{{
 					KmsKeyId: common.String("kms-key-id"),
 				}},
 			},
-			ClusterOption: infrastructurev1beta2.ClusterOptions{
-				AdmissionControllerOptions: &infrastructurev1beta2.AdmissionControllerOptions{
+			ClusterOption: infrastructurev1beta3.ClusterOptions{
+				AdmissionControllerOptions: &infrastructurev1beta3.AdmissionControllerOptions{
 					IsPodSecurityPolicyEnabled: common.Bool(true),
 				},
-				AddOnOptions: &infrastructurev1beta2.AddOnOptions{
+				AddOnOptions: &infrastructurev1beta3.AddOnOptions{
 					IsKubernetesDashboardEnabled: common.Bool(true),
 					IsTillerEnabled:              common.Bool(false),
 				},
@@ -688,8 +687,8 @@ func getOCIManagedControlPlane() *infrastructurev1beta2.OCIManagedControlPlane {
 	}
 }
 
-func expectControlPlaneConditions(g *WithT, m *infrastructurev1beta2.OCIManagedControlPlane, expected []conditionAssertion) {
-	g.Expect(len(m.Status.Conditions)).To(BeNumerically(">=", len(expected)), "number of conditions")
+func expectControlPlaneConditions(g *WithT, m *infrastructurev1beta3.OCIManagedControlPlane, expected []conditionAssertion) {
+	g.Expect(len(m.GetV1Beta1Conditions())).To(BeNumerically(">=", len(expected)), "number of conditions")
 	for _, c := range expected {
 		actual := v1beta1conditions.Get(m, c.conditionType)
 		g.Expect(actual).To(Not(BeNil()))

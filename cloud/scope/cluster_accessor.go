@@ -17,9 +17,11 @@ limitations under the License.
 package scope
 
 import (
-	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	corev1 "k8s.io/api/core/v1"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
+	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"slices"
 )
 
 // OCIClusterAccessor interface defines the methods needed to access or modify
@@ -43,25 +45,34 @@ type OCIClusterAccessor interface {
 	// GetRegion returns the region of the cluster, if specified in the spec.
 	GetRegion() string
 	// GetClientOverrides returns the client host url overrides for the cluster
-	GetClientOverrides() *infrastructurev1beta2.ClientOverrides
+	GetClientOverrides() *infrastructurev1beta3.ClientOverrides
 	// GetNetworkSpec returns the NetworkSpec of the cluster.
-	GetNetworkSpec() *infrastructurev1beta2.NetworkSpec
+	GetNetworkSpec() *infrastructurev1beta3.NetworkSpec
 	// GetControlPlaneEndpoint returns the control plane endpoint of the cluster.
 	GetControlPlaneEndpoint() clusterv1beta1.APIEndpoint
 	// SetControlPlaneEndpoint sets the control plane endpoint of the cluster.
 	SetControlPlaneEndpoint(endpoint clusterv1beta1.APIEndpoint)
 	// GetFailureDomains returns the failure domains of the cluster.
-	GetFailureDomains() clusterv1beta1.FailureDomains
+	GetFailureDomains() []clusterv1.FailureDomain
 	// SetFailureDomain sets the failure domain.
-	SetFailureDomain(id string, spec clusterv1beta1.FailureDomainSpec)
+	SetFailureDomain(id string, spec clusterv1.FailureDomain)
 	// GetAvailabilityDomains get the availability domain.
-	GetAvailabilityDomains() map[string]infrastructurev1beta2.OCIAvailabilityDomain
+	GetAvailabilityDomains() map[string]infrastructurev1beta3.OCIAvailabilityDomain
 	// SetAvailabilityDomains sets the availability domain.
-	SetAvailabilityDomains(ads map[string]infrastructurev1beta2.OCIAvailabilityDomain)
+	SetAvailabilityDomains(ads map[string]infrastructurev1beta3.OCIAvailabilityDomain)
 	// MarkConditionFalse marks the provided condition as false in the cluster object
-	MarkConditionFalse(t clusterv1beta1.ConditionType, reason string, severity clusterv1beta1.ConditionSeverity, messageFormat string, messageArgs ...interface{})
+	MarkConditionFalse(t clusterv1.ConditionType, reason string, severity clusterv1.ConditionSeverity, messageFormat string, messageArgs ...interface{})
 	// GetIdentityRef returns the Identity reference of the cluster
 	GetIdentityRef() *corev1.ObjectReference
 	// GetProviderID returns the provider id for the instance
 	GetProviderID(instanceId string) string
+}
+
+func setFailureDomain(domains []clusterv1.FailureDomain, id string, domain clusterv1.FailureDomain) []clusterv1.FailureDomain {
+	domain.Name = id
+	if index := slices.IndexFunc(domains, func(existing clusterv1.FailureDomain) bool { return existing.Name == id }); index >= 0 {
+		domains[index] = domain
+		return domains
+	}
+	return append(domains, domain)
 }

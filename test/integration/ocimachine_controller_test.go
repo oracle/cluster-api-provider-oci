@@ -25,13 +25,17 @@ import (
 
 	. "github.com/onsi/gomega"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	"github.com/oracle/oci-go-sdk/v65/common"
+	"github.com/oracle/oci-go-sdk/v65/core"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	nativeLegacy "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -225,6 +229,35 @@ func TestOCIMachineLifecycle(t *testing.T) {
 
 	launches, _, _ := fakeOCI.compute.counts()
 	g.Expect(launches).To(Equal(1))
+
+	// The v3 controller records initialization when the machine first becomes ready.
+	native := &infrastructurev1beta3.OCIMachine{}
+	g.Eventually(func(g Gomega) {
+		g.Expect(testEnvironment.GetAPIReader().Get(testContext, ociMachineKey, native)).To(Succeed())
+		g.Expect(native.Status.Initialization.Provisioned).To(Equal(common.Bool(true)))
+		g.Expect(nativeLegacy.IsTrue(native, clusterv1.ReadyCondition)).To(BeTrue())
+		g.Expect(conditions.IsTrue(native, clusterv1.ReadyCondition)).To(BeTrue())
+	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+
+	fakeOCI.compute.setInstanceLifecycleState(*native.Spec.InstanceId, core.InstanceLifecycleStateStopped)
+	before := native.DeepCopy()
+	if native.Annotations == nil {
+		native.Annotations = map[string]string{}
+	}
+	native.Annotations["integration-test/reconcile"] = "instance-stopped"
+	g.Expect(testEnvironment.Patch(testContext, native, client.MergeFrom(before))).To(Succeed())
+	g.Eventually(func(g Gomega) {
+		g.Expect(testEnvironment.GetAPIReader().Get(testContext, ociMachineKey, native)).To(Succeed())
+		g.Expect(native.Status.Ready).To(BeFalse())
+		g.Expect(nativeLegacy.IsFalse(native, clusterv1.ReadyCondition)).To(BeTrue())
+		g.Expect(conditions.IsFalse(native, clusterv1.ReadyCondition)).To(BeTrue())
+		g.Expect(native.Status.Initialization.Provisioned).To(Equal(common.Bool(true)))
+
+		legacyView := &infrastructurev1beta2.OCIMachine{}
+		g.Expect(testEnvironment.GetAPIReader().Get(testContext, ociMachineKey, legacyView)).To(Succeed())
+		g.Expect(legacyView.Status.Ready).To(BeFalse())
+		expectReadyMatchesLegacy(g, legacyView)
+	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 
 	g.Expect(testEnvironment.Delete(testContext, ociMachine)).To(Succeed())
 	g.Eventually(func(g Gomega) {

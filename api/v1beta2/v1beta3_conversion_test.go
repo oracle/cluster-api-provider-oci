@@ -19,6 +19,7 @@ package v1beta2_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -311,11 +312,11 @@ func TestFailureDomainRepresentationAndLegacyEdits(t *testing.T) {
 		t.Fatal("duplicate names were silently collapsed")
 	}
 	want := clusterv1beta1.FailureDomains{
-		"":                       {ControlPlane: true},
 		"valid-domain":           {ControlPlane: true},
 		strings.Repeat("a", 257): {Attributes: map[string]string{"oci-ad": "retained"}},
 	}
-	legacy = &old.OCICluster{Status: old.OCIClusterStatus{FailureDomains: want}}
+	legacy = &old.OCICluster{Status: old.OCIClusterStatus{FailureDomains: maps.Clone(want)}}
+	legacy.Status.FailureDomains[""] = clusterv1beta1.FailureDomainSpec{ControlPlane: true}
 	if err := scheme.Convert(legacy, restored, nil); err != nil {
 		t.Fatal(err)
 	}

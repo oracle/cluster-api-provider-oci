@@ -21,14 +21,13 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
-	infrav1 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrav1 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
-	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 )
 
 func TestMirrorLegacyReady(t *testing.T) {
@@ -37,7 +36,7 @@ func TestMirrorLegacyReady(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Generation: 3},
 	}
 	ociutil.MirrorLegacyReady(cluster)
-	g.Expect(cluster.Status.V1Beta2).To(BeNil())
+	g.Expect(cluster.Status.Conditions).To(BeNil())
 
 	cases := []struct {
 		name       string
@@ -68,15 +67,15 @@ func TestMirrorLegacyReady(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
-			v1beta1conditions.Set(cluster, &clusterv1beta1.Condition{
-				Type:    clusterv1beta1.ReadyCondition,
+			v1beta1conditions.Set(cluster, &clusterv1.Condition{
+				Type:    clusterv1.ReadyCondition,
 				Status:  tc.status,
 				Reason:  tc.reason,
 				Message: "Legacy summary",
 			})
 			ociutil.MirrorLegacyReady(cluster)
 
-			ready := v1beta2conditions.Get(cluster, clusterv1.ReadyCondition)
+			ready := conditions.Get(cluster, clusterv1.ReadyCondition)
 			g.Expect(ready).NotTo(BeNil())
 			g.Expect(ready.Status).To(Equal(metav1.ConditionStatus(tc.status)))
 			g.Expect(ready.Reason).To(Equal(tc.wantReason))
@@ -85,14 +84,14 @@ func TestMirrorLegacyReady(t *testing.T) {
 		})
 	}
 
-	v1beta2conditions.Set(cluster, metav1.Condition{
+	conditions.Set(cluster, metav1.Condition{
 		Type:   clusterv1.DeletingCondition,
 		Status: metav1.ConditionTrue,
 		Reason: clusterv1.DeletingReason,
 	})
-	v1beta1conditions.Delete(cluster, clusterv1beta1.ReadyCondition)
+	v1beta1conditions.Delete(cluster, clusterv1.ReadyCondition)
 	ociutil.MirrorLegacyReady(cluster)
 
-	g.Expect(v1beta2conditions.Get(cluster, clusterv1.ReadyCondition)).To(BeNil())
-	g.Expect(v1beta2conditions.IsTrue(cluster, clusterv1.DeletingCondition)).To(BeTrue())
+	g.Expect(conditions.Get(cluster, clusterv1.ReadyCondition)).To(BeNil())
+	g.Expect(conditions.IsTrue(cluster, clusterv1.DeletingCondition)).To(BeTrue())
 }

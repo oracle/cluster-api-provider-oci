@@ -27,13 +27,13 @@ import (
 	"reflect"
 
 	"github.com/go-logr/logr"
-	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil/ptr"
 	"github.com/oracle/cluster-api-provider-oci/cloud/services/computemanagement"
 	"github.com/oracle/cluster-api-provider-oci/cloud/services/containerengine"
-	expinfra1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
-	infrav2exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	expinfra1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
+	infrav3exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	oke "github.com/oracle/oci-go-sdk/v65/containerengine"
 	"github.com/pkg/errors"
@@ -41,7 +41,7 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	capierrors "sigs.k8s.io/cluster-api/api/deprecated/errors"
 	"sigs.k8s.io/cluster-api/util/annotations"
-	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
+	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -56,8 +56,8 @@ type VirtualMachinePoolScopeParams struct {
 	MachinePool             *clusterv1.MachinePool
 	Client                  client.Client
 	ComputeManagementClient computemanagement.Client
-	OCIManagedCluster       *infrastructurev1beta2.OCIManagedCluster
-	OCIManagedControlPlane  *infrastructurev1beta2.OCIManagedControlPlane
+	OCIManagedCluster       *infrastructurev1beta3.OCIManagedCluster
+	OCIManagedControlPlane  *infrastructurev1beta3.OCIManagedControlPlane
 	OCIVirtualMachinePool   *expinfra1.OCIVirtualMachinePool
 	ContainerEngineClient   containerengine.Client
 }
@@ -65,14 +65,14 @@ type VirtualMachinePoolScopeParams struct {
 type VirtualMachinePoolScope struct {
 	*logr.Logger
 	Client                  client.Client
-	patchHelper             *v1beta1patch.Helper
+	patchHelper             *patch.Helper
 	Cluster                 *clusterv1.Cluster
 	MachinePool             *clusterv1.MachinePool
 	ComputeManagementClient computemanagement.Client
-	OCIManagedCluster       *infrastructurev1beta2.OCIManagedCluster
+	OCIManagedCluster       *infrastructurev1beta3.OCIManagedCluster
 	OCIVirtualMachinePool   *expinfra1.OCIVirtualMachinePool
 	ContainerEngineClient   containerengine.Client
-	OCIManagedControlPlane  *infrastructurev1beta2.OCIManagedControlPlane
+	OCIManagedControlPlane  *infrastructurev1beta3.OCIManagedControlPlane
 }
 
 // NewVirtualMachinePoolScope creates a VirtualMachinePoolScope given the VirtualMachinePoolScopeParams
@@ -88,10 +88,12 @@ func NewVirtualMachinePoolScope(params VirtualMachinePoolScopeParams) (*VirtualM
 		log := klogr.New()
 		params.Logger = &log
 	}
-	helper, err := v1beta1patch.NewHelper(params.OCIVirtualMachinePool, params.Client)
+	helper, err := patch.NewHelper(params.OCIVirtualMachinePool, params.Client)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to init patch helper")
 	}
+	status := &params.OCIVirtualMachinePool.Status
+	status.Initialization.Provisioned = PreserveInitialization(status.Initialization.Provisioned, status.Ready)
 	params.OCIVirtualMachinePool.Status.InfrastructureMachineKind = "OCIMachinePoolMachine"
 	return &VirtualMachinePoolScope{
 		Logger:                  params.Logger,
@@ -109,8 +111,8 @@ func NewVirtualMachinePoolScope(params VirtualMachinePoolScopeParams) (*VirtualM
 
 // PatchObject persists the cluster configuration and status.
 func (m *VirtualMachinePoolScope) PatchObject(ctx context.Context) error {
-	return m.patchHelper.Patch(ctx, m.OCIVirtualMachinePool, v1beta1patch.WithOwnedV1Beta2Conditions{
-		Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrav2exp.VirtualNodePoolReadyCondition)},
+	return m.patchHelper.Patch(ctx, m.OCIVirtualMachinePool, patch.WithOwnedConditions{
+		Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrav3exp.VirtualNodePoolReadyCondition)},
 	})
 }
 
@@ -121,7 +123,7 @@ func (m *VirtualMachinePoolScope) Close(ctx context.Context) error {
 
 // SetFailureReason sets the OCIMachine status error reason.
 func (m *VirtualMachinePoolScope) SetFailureReason(v capierrors.MachinePoolStatusFailure) {
-	m.OCIVirtualMachinePool.Status.FailureReason = &v
+	m.deprecatedStatus().FailureReason = &v
 }
 
 func (m *VirtualMachinePoolScope) SetReplicaCount(count int32) {
@@ -131,7 +133,7 @@ func (m *VirtualMachinePoolScope) SetReplicaCount(count int32) {
 // GetWorkerMachineSubnet returns the WorkerRole core.Subnet id for the cluster
 func (m *VirtualMachinePoolScope) GetWorkerMachineSubnet() *string {
 	for _, subnet := range ptr.ToSubnetSlice(m.OCIManagedCluster.Spec.NetworkSpec.Vcn.Subnets) {
-		if subnet.Role == infrastructurev1beta2.WorkerRole {
+		if subnet.Role == infrastructurev1beta3.WorkerRole {
 			return subnet.ID
 		}
 	}
@@ -139,8 +141,8 @@ func (m *VirtualMachinePoolScope) GetWorkerMachineSubnet() *string {
 }
 
 // ListandSetMachinePoolInstances retrieves a virtual node pools instances and sets them in the ProviderIDList
-func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Context, nodePool *oke.VirtualNodePool) ([]infrav2exp.OCIMachinePoolMachine, error) {
-	machines := make([]infrav2exp.OCIMachinePoolMachine, 0)
+func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Context, nodePool *oke.VirtualNodePool) ([]infrav3exp.OCIMachinePoolMachine, error) {
+	machines := make([]infrav3exp.OCIMachinePoolMachine, 0)
 	var page *string
 	for {
 		reqList := oke.ListVirtualNodesRequest{
@@ -162,17 +164,17 @@ func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Con
 			if node.LifecycleState == oke.VirtualNodeLifecycleStateActive {
 				ready = true
 			}
-			machines = append(machines, infrav2exp.OCIMachinePoolMachine{
+			machines = append(machines, infrav3exp.OCIMachinePoolMachine{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: *node.DisplayName,
 				},
-				Spec: infrav2exp.OCIMachinePoolMachineSpec{
+				Spec: infrav3exp.OCIMachinePoolMachineSpec{
 					OCID:         node.Id,
 					ProviderID:   node.Id,
 					InstanceName: node.DisplayName,
-					MachineType:  infrav2exp.Virtual,
+					MachineType:  infrav3exp.Virtual,
 				},
-				Status: infrav2exp.OCIMachinePoolMachineStatus{
+				Status: infrav3exp.OCIMachinePoolMachineStatus{
 					Ready: ready,
 				},
 			})
@@ -379,7 +381,7 @@ func (m *VirtualMachinePoolScope) getFreeFormTags() map[string]string {
 func (m *VirtualMachinePoolScope) getWorkerMachineSubnets() []string {
 	subnetList := make([]string, 0)
 	for _, subnet := range ptr.ToSubnetSlice(m.OCIManagedCluster.Spec.NetworkSpec.Vcn.Subnets) {
-		if subnet.Role == infrastructurev1beta2.WorkerRole {
+		if subnet.Role == infrastructurev1beta3.WorkerRole {
 			subnetList = append(subnetList, subnet.Name)
 		}
 	}
@@ -399,7 +401,7 @@ func (m *VirtualMachinePoolScope) getWorkerMachineNSGs() []string {
 		}
 	} else {
 		for _, nsg := range ptr.ToNSGSlice(m.OCIManagedCluster.Spec.NetworkSpec.Vcn.NetworkSecurityGroup.List) {
-			if nsg.Role == infrastructurev1beta2.WorkerRole {
+			if nsg.Role == infrastructurev1beta3.WorkerRole {
 				nsgList = append(nsgList, ptr.ToString(nsg.ID))
 			}
 		}
@@ -410,7 +412,7 @@ func (m *VirtualMachinePoolScope) getWorkerMachineNSGs() []string {
 func (m *VirtualMachinePoolScope) getWorkerMachineNSGList() []string {
 	nsgList := make([]string, 0)
 	for _, nsg := range ptr.ToNSGSlice(m.OCIManagedCluster.Spec.NetworkSpec.Vcn.NetworkSecurityGroup.List) {
-		if nsg.Role == infrastructurev1beta2.WorkerRole {
+		if nsg.Role == infrastructurev1beta3.WorkerRole {
 			nsgList = append(nsgList, nsg.Name)
 		}
 	}
@@ -545,7 +547,7 @@ func (m *VirtualMachinePoolScope) UpdateVirtualNodePool(ctx context.Context, poo
 
 // setVirtualMachinePoolSpecDefaults sets the defaults in the spec as returned by OKE API. We need to set defaults here rather than webhook as
 // there is a chance user will edit the cluster
-func setVirtualMachinePoolSpecDefaults(spec *infrav2exp.OCIVirtualMachinePoolSpec) {
+func setVirtualMachinePoolSpecDefaults(spec *infrav3exp.OCIVirtualMachinePoolSpec) {
 	spec.ProviderIDList = nil
 	spec.ProviderID = nil
 }
@@ -618,4 +620,21 @@ func (m *VirtualMachinePoolScope) getPodConfiguration() *oke.PodConfiguration {
 		Shape:    podConfig.Shape,
 		NsgIds:   m.getPodNSGs(podConfig.NsgNames),
 	}
+}
+
+// deprecatedStatus initializes compatibility diagnostics only when they are written.
+func (m *VirtualMachinePoolScope) deprecatedStatus() *infrav3exp.OCIVirtualMachinePoolV1Beta1DeprecatedStatus {
+	if m.OCIVirtualMachinePool.Status.Deprecated == nil {
+		m.OCIVirtualMachinePool.Status.Deprecated = &infrav3exp.OCIVirtualMachinePoolDeprecatedStatus{}
+	}
+	if m.OCIVirtualMachinePool.Status.Deprecated.V1Beta1 == nil {
+		m.OCIVirtualMachinePool.Status.Deprecated.V1Beta1 = &infrav3exp.OCIVirtualMachinePoolV1Beta1DeprecatedStatus{}
+	}
+	return m.OCIVirtualMachinePool.Status.Deprecated.V1Beta1
+}
+
+// AddFailureMessage appends a diagnostic without changing the pool retry policy.
+func (m *VirtualMachinePoolScope) AddFailureMessage(message string) {
+	status := m.deprecatedStatus()
+	status.FailureMessages = append(status.FailureMessages, message)
 }

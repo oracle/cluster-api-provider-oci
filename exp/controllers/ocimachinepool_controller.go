@@ -22,13 +22,13 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil/ptr"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	cloudutil "github.com/oracle/cluster-api-provider-oci/cloud/util"
 	expV1Beta1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta1"
-	infrav2exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	infrav3exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
 	"github.com/pkg/errors"
@@ -38,12 +38,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/annotations"
-	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
-	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -80,7 +79,7 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	logger.Info("Got reconciliation event for machine pool")
 
 	// Fetch the OCIMachinePool.
-	ociMachinePool := &infrav2exp.OCIMachinePool{}
+	ociMachinePool := &infrav3exp.OCIMachinePool{}
 	err := r.Get(ctx, req.NamespacedName, ociMachinePool)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -117,7 +116,7 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	var clusterAccessor scope.OCIClusterAccessor
 	if cluster.Spec.InfrastructureRef.Kind == "OCICluster" {
-		ociCluster := &infrastructurev1beta2.OCICluster{}
+		ociCluster := &infrastructurev1beta3.OCICluster{}
 		ociClusterName := client.ObjectKey{
 			Namespace: cluster.Namespace,
 			Name:      cluster.Spec.InfrastructureRef.Name,
@@ -132,7 +131,7 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			OCICluster: ociCluster,
 		}
 	} else if cluster.Spec.InfrastructureRef.Kind == "OCIManagedCluster" {
-		ociManagedCluster := &infrastructurev1beta2.OCIManagedCluster{}
+		ociManagedCluster := &infrastructurev1beta3.OCIManagedCluster{}
 		ociManagedClusterName := client.ObjectKey{
 			Namespace: cluster.Namespace,
 			Name:      cluster.Spec.InfrastructureRef.Name,
@@ -174,13 +173,13 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Always close the scope when exiting this function so we can persist any OCIMachinePool changes.
 	defer func() {
 		if !ociMachinePool.GetDeletionTimestamp().IsZero() {
-			v1beta2conditions.Set(ociMachinePool, metav1.Condition{
+			conditions.Set(ociMachinePool, metav1.Condition{
 				Type:   clusterv1.DeletingCondition,
 				Status: metav1.ConditionTrue,
 				Reason: clusterv1.DeletingReason,
 			})
-		} else if ociMachinePool.Status.FailureReason != nil || ociMachinePool.Status.FailureMessage != nil || v1beta2conditions.Has(ociMachinePool, string(infrav2exp.InstancePoolReadyCondition)) {
-			v1beta2conditions.Set(ociMachinePool, metav1.Condition{
+		} else if machinePoolScope.HasFailed() || conditions.Has(ociMachinePool, string(infrav3exp.InstancePoolReadyCondition)) {
+			conditions.Set(ociMachinePool, metav1.Condition{
 				Type:   clusterv1.DeletingCondition,
 				Status: metav1.ConditionFalse,
 				Reason: clusterv1.NotDeletingReason,
@@ -208,7 +207,7 @@ func (r *OCIMachinePoolReconciler) SetupWithManager(ctx context.Context, mgr ctr
 	if err != nil {
 		return errors.Wrapf(err, "failed to create mapper for Cluster to OCIMachinePool")
 	}
-	gvk, err := apiutil.GVKForObject(new(infrav2exp.OCIMachinePool), mgr.GetScheme())
+	gvk, err := apiutil.GVKForObject(new(infrav3exp.OCIMachinePool), mgr.GetScheme())
 	if err != nil {
 		return errors.Wrapf(err, "failed to find GVK for OCIMachinePool")
 	}
@@ -216,14 +215,14 @@ func (r *OCIMachinePoolReconciler) SetupWithManager(ctx context.Context, mgr ctr
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		WithOptions(options).
-		For(&infrav2exp.OCIMachinePool{}).
+		For(&infrav3exp.OCIMachinePool{}).
 		Watches(
 			&clusterv1.MachinePool{},
-			handler.EnqueueRequestsFromMapFunc(machinePoolToInfrastructureMapFunc(infrav2exp.
+			handler.EnqueueRequestsFromMapFunc(machinePoolToInfrastructureMapFunc(infrav3exp.
 				GroupVersion.WithKind(scope.OCIMachinePoolKind), logger)),
 		).
 		Watches(
-			&infrastructurev1beta2.OCIManagedCluster{},
+			&infrastructurev1beta3.OCIManagedCluster{},
 			handler.EnqueueRequestsFromMapFunc(managedClusterToMachinePoolMap),
 		).
 		Watches(
@@ -314,7 +313,7 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 	}
 
 	// If the OCIMachinePool doesn't have our finalizer, add it.
-	controllerutil.AddFinalizer(machinePoolScope.OCIMachinePool, infrav2exp.MachinePoolFinalizer)
+	controllerutil.AddFinalizer(machinePoolScope.OCIMachinePool, infrav3exp.MachinePoolFinalizer)
 	// Register the finalizer immediately to avoid orphaning OCI resources on delete
 	if err := machinePoolScope.PatchObject(ctx); err != nil {
 		return reconcile.Result{}, err
@@ -327,12 +326,12 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 
 	// Make sure bootstrap data is available and populated.
 	if machinePoolScope.MachinePool.Spec.Template.Spec.Bootstrap.DataSecretName == nil {
-		r.Recorder.Event(machinePoolScope.OCIMachinePool, corev1.EventTypeNormal, infrastructurev1beta2.WaitingForBootstrapDataReason, "Bootstrap data secret reference is not yet available")
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrastructurev1beta2.WaitingForBootstrapDataReason, clusterv1beta1.ConditionSeverityInfo, "")
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
+		r.Recorder.Event(machinePoolScope.OCIMachinePool, corev1.EventTypeNormal, infrastructurev1beta3.WaitingForBootstrapDataReason, "Bootstrap data secret reference is not yet available")
+		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav3exp.InstancePoolReadyCondition, infrastructurev1beta3.WaitingForBootstrapDataReason, clusterv1.ConditionSeverityInfo, "")
+		conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+			Type:   string(infrav3exp.InstancePoolReadyCondition),
 			Status: metav1.ConditionFalse,
-			Reason: infrastructurev1beta2.WaitingForBootstrapDataReason,
+			Reason: infrastructurev1beta3.WaitingForBootstrapDataReason,
 		})
 		logger.Info("Bootstrap data secret reference is not yet available")
 		return reconcile.Result{}, nil
@@ -342,11 +341,11 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 	instancePool, err := machinePoolScope.FindInstancePool(ctx)
 	if err != nil {
 		r.Recorder.Event(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "ReconcileError", err.Error())
-		v1beta1conditions.MarkUnknown(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolNotFoundReason, "")
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
+		v1beta1conditions.MarkUnknown(machinePoolScope.OCIMachinePool, infrav3exp.InstancePoolReadyCondition, infrav3exp.InstancePoolNotFoundReason, "")
+		conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+			Type:   string(infrav3exp.InstancePoolReadyCondition),
 			Status: metav1.ConditionUnknown,
-			Reason: infrav2exp.InstancePoolNotFoundReason,
+			Reason: infrav3exp.InstancePoolNotFoundReason,
 		})
 		return ctrl.Result{}, err
 	}
@@ -366,9 +365,9 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 	}
 
 	// set the LaunchTemplateReady condition
-	v1beta1conditions.MarkTrue(machinePoolScope.OCIMachinePool, infrav2exp.LaunchTemplateReadyCondition)
-	v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-		Type:   string(infrav2exp.LaunchTemplateReadyCondition),
+	v1beta1conditions.MarkTrue(machinePoolScope.OCIMachinePool, infrav3exp.LaunchTemplateReadyCondition)
+	conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+		Type:   string(infrav3exp.LaunchTemplateReadyCondition),
 		Status: metav1.ConditionTrue,
 		Reason: clusterv1.ReadyReason,
 	})
@@ -377,11 +376,11 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 		instancePool, err = machinePoolScope.CreateInstancePool(ctx)
 		if err != nil {
 			r.Recorder.Event(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "ReconcileError", err.Error())
-			v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolProvisionFailedReason, clusterv1beta1.ConditionSeverityError, "")
-			v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-				Type:   string(infrav2exp.InstancePoolReadyCondition),
+			v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav3exp.InstancePoolReadyCondition, infrav3exp.InstancePoolProvisionFailedReason, clusterv1.ConditionSeverityError, "")
+			conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+				Type:   string(infrav3exp.InstancePoolReadyCondition),
 				Status: metav1.ConditionFalse,
-				Reason: infrav2exp.InstancePoolProvisionFailedReason,
+				Reason: infrav3exp.InstancePoolProvisionFailedReason,
 			})
 			return ctrl.Result{}, err
 		}
@@ -459,28 +458,28 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 	return reconcile.Result{RequeueAfter: 300 * time.Second}, nil
 }
 
-func setObservedInstancePoolReadiness(pool *infrav2exp.OCIMachinePool, state core.InstancePoolLifecycleStateEnum) {
+func setObservedInstancePoolReadiness(pool *infrav3exp.OCIMachinePool, state core.InstancePoolLifecycleStateEnum) {
 	switch state {
 	case core.InstancePoolLifecycleStateRunning:
-		v1beta1conditions.MarkTrue(pool, infrav2exp.InstancePoolReadyCondition)
-		v1beta2conditions.Set(pool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
+		v1beta1conditions.MarkTrue(pool, infrav3exp.InstancePoolReadyCondition)
+		conditions.Set(pool, metav1.Condition{
+			Type:   string(infrav3exp.InstancePoolReadyCondition),
 			Status: metav1.ConditionTrue,
 			Reason: clusterv1.ReadyReason,
 		})
 	case core.InstancePoolLifecycleStateProvisioning, core.InstancePoolLifecycleStateStarting, core.InstancePoolLifecycleStateScaling:
-		v1beta1conditions.MarkFalse(pool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolNotReadyReason, clusterv1beta1.ConditionSeverityInfo, "")
-		v1beta2conditions.Set(pool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
+		v1beta1conditions.MarkFalse(pool, infrav3exp.InstancePoolReadyCondition, infrav3exp.InstancePoolNotReadyReason, clusterv1.ConditionSeverityInfo, "")
+		conditions.Set(pool, metav1.Condition{
+			Type:   string(infrav3exp.InstancePoolReadyCondition),
 			Status: metav1.ConditionFalse,
-			Reason: infrav2exp.InstancePoolNotReadyReason,
+			Reason: infrav3exp.InstancePoolNotReadyReason,
 		})
 	default:
-		v1beta1conditions.MarkFalse(pool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolProvisionFailedReason, clusterv1beta1.ConditionSeverityError, "")
-		v1beta2conditions.Set(pool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
+		v1beta1conditions.MarkFalse(pool, infrav3exp.InstancePoolReadyCondition, infrav3exp.InstancePoolProvisionFailedReason, clusterv1.ConditionSeverityError, "")
+		conditions.Set(pool, metav1.Condition{
+			Type:   string(infrav3exp.InstancePoolReadyCondition),
 			Status: metav1.ConditionFalse,
-			Reason: infrav2exp.InstancePoolProvisionFailedReason,
+			Reason: infrav3exp.InstancePoolProvisionFailedReason,
 		})
 	}
 }
@@ -498,14 +497,14 @@ func (r *OCIMachinePoolReconciler) reconcileDelete(ctx context.Context, machineP
 
 	if instancePool == nil {
 		machinePoolScope.OCIMachinePool.Status.Ready = false
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolNotFoundReason, clusterv1beta1.ConditionSeverityWarning, "")
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
+		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav3exp.InstancePoolReadyCondition, infrav3exp.InstancePoolNotFoundReason, clusterv1.ConditionSeverityWarning, "")
+		conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+			Type:   string(infrav3exp.InstancePoolReadyCondition),
 			Status: metav1.ConditionFalse,
-			Reason: infrav2exp.InstancePoolNotFoundReason,
+			Reason: infrav3exp.InstancePoolNotFoundReason,
 		})
 		machinePoolScope.Info("Instance Pool may already be deleted")
-		r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeNormal, infrav2exp.InstancePoolNotFoundReason, "Unable to find matching instance pool")
+		r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeNormal, infrav3exp.InstancePoolNotFoundReason, "Unable to find matching instance pool")
 	} else {
 		switch instancePool.LifecycleState {
 		case core.InstancePoolLifecycleStateTerminating:
@@ -515,11 +514,11 @@ func (r *OCIMachinePoolReconciler) reconcileDelete(ctx context.Context, machineP
 		case core.InstancePoolLifecycleStateTerminated:
 			// Instance Pool is already deleted
 			machinePoolScope.OCIMachinePool.Status.Ready = false
-			v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolDeletionInProgress, clusterv1beta1.ConditionSeverityWarning, "")
-			v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-				Type:   string(infrav2exp.InstancePoolReadyCondition),
+			v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav3exp.InstancePoolReadyCondition, infrav3exp.InstancePoolDeletionInProgress, clusterv1.ConditionSeverityWarning, "")
+			conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+				Type:   string(infrav3exp.InstancePoolReadyCondition),
 				Status: metav1.ConditionFalse,
-				Reason: infrav2exp.InstancePoolDeletionInProgress,
+				Reason: infrav3exp.InstancePoolDeletionInProgress,
 			})
 			r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "DeletionInProgress", "Instance Pool deletion in progress: %s - %s", ptr.ToString(instancePool.DisplayName), ptr.ToString(instancePool.Id))
 			machinePoolScope.Info("Instance Pool is already deleted", "displayName", instancePool.DisplayName, "id", instancePool.Id)
@@ -555,11 +554,11 @@ func (r *OCIMachinePoolReconciler) reconcileDelete(ctx context.Context, machineP
 	}
 	machinePoolScope.Info("successfully deleted instance pool and Launch Template")
 	// remove finalizer
-	controllerutil.RemoveFinalizer(machinePoolScope.OCIMachinePool, infrav2exp.MachinePoolFinalizer)
+	controllerutil.RemoveFinalizer(machinePoolScope.OCIMachinePool, infrav3exp.MachinePoolFinalizer)
 	return ctrl.Result{}, nil
 }
 
-func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err error, machinePoolScope *scope.MachinePoolScope, specInfraMachines []infrav2exp.OCIMachinePoolMachine) error {
+func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err error, machinePoolScope *scope.MachinePoolScope, specInfraMachines []infrav3exp.OCIMachinePoolMachine) error {
 	params := cloudutil.MachineParams{
 
 		Cluster:              machinePoolScope.Cluster,
@@ -575,13 +574,13 @@ func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err er
 	err = cloudutil.CreateMachinePoolMachinesIfNotExists(ctx, params)
 	if err != nil {
 		r.Recorder.Event(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "FailedToCreateNewMachines", err.Error())
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, clusterv1beta1.ReadyCondition, infrav2exp.FailedToCreateNewMachinesReason, clusterv1beta1.ConditionSeverityWarning, "")
+		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToCreateNewMachinesReason, clusterv1.ConditionSeverityWarning, "")
 		return errors.Wrap(err, "failed to create missing machines")
 	}
 
 	err = cloudutil.DeleteOrphanedMachinePoolMachines(ctx, params)
 	if err != nil {
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, clusterv1beta1.ReadyCondition, infrav2exp.FailedToDeleteOrphanedMachinesReason, clusterv1beta1.ConditionSeverityWarning, "")
+		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToDeleteOrphanedMachinesReason, clusterv1.ConditionSeverityWarning, "")
 		return errors.Wrap(err, "failed to delete orphaned machines")
 	}
 	return nil

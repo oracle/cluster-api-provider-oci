@@ -20,10 +20,9 @@ import (
 	"regexp"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
-	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 )
 
 // Match the reason validation in the metav1.Condition CRD schema.
@@ -34,12 +33,12 @@ var conditionReasonPattern = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-
 // MirrorLegacyReady publishes the existing Ready result in the modern condition list.
 func MirrorLegacyReady(object interface {
 	v1beta1conditions.Getter
-	v1beta2conditions.Setter
+	conditions.Setter
 }) {
-	ready := v1beta1conditions.Get(object, clusterv1beta1.ReadyCondition)
+	ready := v1beta1conditions.Get(object, clusterv1.ReadyCondition)
 	if ready == nil {
-		if v1beta2conditions.Has(object, clusterv1.ReadyCondition) {
-			v1beta2conditions.Delete(object, clusterv1.ReadyCondition)
+		if conditions.Has(object, clusterv1.ReadyCondition) {
+			conditions.Delete(object, clusterv1.ReadyCondition)
 		}
 		return
 	}
@@ -54,7 +53,7 @@ func MirrorLegacyReady(object interface {
 	if len(ready.Reason) <= maxConditionReasonLength && conditionReasonPattern.MatchString(ready.Reason) {
 		reason = ready.Reason
 	}
-	v1beta2conditions.Set(object, metav1.Condition{
+	conditions.Set(object, metav1.Condition{
 		Type:               clusterv1.ReadyCondition,
 		Status:             status,
 		Reason:             reason,

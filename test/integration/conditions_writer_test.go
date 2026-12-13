@@ -19,6 +19,7 @@ limitations under the License.
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,9 +29,11 @@ import (
 	. "github.com/onsi/gomega"
 	infrav1 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
 	native "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
+	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	cloudutil "github.com/oracle/cluster-api-provider-oci/cloud/util"
 	"github.com/oracle/cluster-api-provider-oci/controllers"
 	expinfrav1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	expnative "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -39,9 +42,11 @@ import (
 	"k8s.io/utils/ptr"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	nativeLegacy "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	legacy "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
 	standard "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
-	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
+	"sigs.k8s.io/cluster-api/util/patch"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -90,7 +95,7 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 	hub.Status.Initialization.Provisioned = ptr.To(false)
 	g.Expect(c.Status().Patch(testContext, hub, client.MergeFrom(beforeMilestone))).To(Succeed())
 	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(object), object)).To(Succeed())
-	helper, err := v1beta1patch.NewHelper(object, c)
+	helper, err := patch.NewHelper(hub, c)
 	g.Expect(err).NotTo(HaveOccurred())
 	concurrent := object.DeepCopy()
 	beforeSpec := concurrent.DeepCopy()
@@ -106,20 +111,20 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 		Reason: "External",
 	})
 	g.Expect(c.Status().Patch(testContext, concurrent, client.MergeFrom(beforeStatus))).To(Succeed())
-	legacy.MarkTrue(object, infrav1.InstanceReadyCondition)
-	standard.Set(object, metav1.Condition{
-		Type:   string(infrav1.InstanceReadyCondition),
+	nativeLegacy.MarkTrue(hub, native.InstanceReadyCondition)
+	conditions.Set(hub, metav1.Condition{
+		Type:   string(native.InstanceReadyCondition),
 		Status: metav1.ConditionTrue,
 		Reason: "Ready",
 	})
-	standard.Set(object, metav1.Condition{
+	conditions.Set(hub, metav1.Condition{
 		Type:   "Deleting",
 		Status: metav1.ConditionFalse,
 		Reason: "NotDeleting",
 	})
-	componentConditions := []string{string(infrav1.InstanceReadyCondition)}
-	g.Expect(standard.SetSummaryCondition(object, object, "Ready", standard.ForConditionTypes(componentConditions))).To(Succeed())
-	g.Expect(helper.Patch(testContext, object, v1beta1patch.WithOwnedV1Beta2Conditions{
+	nativeLegacy.SetSummary(hub)
+	ociutil.MirrorLegacyReady(hub)
+	g.Expect(helper.Patch(testContext, hub, patch.WithOwnedConditions{
 		Conditions: []string{"Ready", "Deleting", "InstanceReady"},
 	})).To(Succeed())
 	g.Eventually(func(g Gomega) {
@@ -131,16 +136,17 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 		g.Expect(legacy.IsTrue(stored, infrav1.InstanceReadyCondition)).To(BeTrue())
 		g.Expect(standard.IsFalse(stored, "OtherControllerReady")).To(BeTrue())
 		expectModernHealth(g, stored, "Ready", metav1.ConditionTrue)
-		g.Expect(standard.Get(stored, "Ready").ObservedGeneration).To(Equal(object.Generation))
+		g.Expect(standard.Get(stored, "Ready").ObservedGeneration).To(Equal(hub.Generation))
 	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 	g.Expect(c.Get(testContext, key, hub)).To(Succeed())
 	g.Expect(hub.Status.Initialization.Provisioned).To(Equal(ptr.To(false)))
 	g.Expect(hub.Status.Ready).To(BeTrue())
+	g.Expect(nativeLegacy.IsTrue(hub, clusterv1.ReadyCondition)).To(BeTrue())
 	g.Expect(hub.Status.Conditions).To(ContainElement(HaveField("Type", "OtherControllerReady")))
 	g.Expect(hub.Status.Conditions).To(ContainElement(HaveField("Type", string(infrav1.InstanceReadyCondition))))
 }
 
-func TestPoolMemberProducerPreservesLegacyReadiness(t *testing.T) {
+func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 	g := NewWithT(t)
 	c, err := client.NewWithWatch(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
 	g.Expect(err).NotTo(HaveOccurred())
@@ -156,9 +162,9 @@ func TestPoolMemberProducerPreservesLegacyReadiness(t *testing.T) {
 		MachinePool:          &clusterv1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "workers"}},
 		InfraMachinePoolName: pool.Name, InfraMachinePoolKind: "OCIMachinePool",
 		InfraMachinePoolUID: pool.UID, Namespace: namespace.Name, Logger: &logger,
-		SpecInfraMachines: []expinfrav1.OCIMachinePoolMachine{{
-			Spec:   expinfrav1.OCIMachinePoolMachineSpec{OCID: ptr.To("ocid1.instance.oc1..observed"), ProviderID: ptr.To("oci://observed"), InstanceName: ptr.To("observed")},
-			Status: expinfrav1.OCIMachinePoolMachineStatus{Ready: true},
+		SpecInfraMachines: []expnative.OCIMachinePoolMachine{{
+			Spec:   expnative.OCIMachinePoolMachineSpec{OCID: ptr.To("ocid1.instance.oc1..observed"), ProviderID: ptr.To("oci://observed"), InstanceName: ptr.To("observed")},
+			Status: expnative.OCIMachinePoolMachineStatus{Ready: true},
 		}},
 	}
 	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(Succeed())
@@ -172,27 +178,50 @@ func TestPoolMemberProducerPreservesLegacyReadiness(t *testing.T) {
 	g.Expect(standard.Get(member, clusterv1.ReadyCondition)).To(BeNil())
 
 	firstSiblingID := "ocid1.instance.oc1..sibling"
-	params.SpecInfraMachines = append(params.SpecInfraMachines, expinfrav1.OCIMachinePoolMachine{
-		Spec: expinfrav1.OCIMachinePoolMachineSpec{OCID: ptr.To(firstSiblingID), ProviderID: ptr.To("oci://sibling"), InstanceName: ptr.To("sibling")},
+	params.SpecInfraMachines = append(params.SpecInfraMachines, expnative.OCIMachinePoolMachine{
+		Spec: expnative.OCIMachinePoolMachineSpec{OCID: ptr.To(firstSiblingID), ProviderID: ptr.To("oci://sibling"), InstanceName: ptr.To("sibling")},
 	})
+	rejectedField := []byte(`"ready":true`)
 	writeErr := errors.New("injected member readiness rejection")
 	patchAttempts := 0
 	rejectingClient := interceptor.NewClient(c, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			if subresource == "status" && obj.GetUID() == uid {
-				patchAttempts++
-				return writeErr
+			// The native patch helper prepares a status-only object with its key.
+			if subresource == "status" && client.ObjectKeyFromObject(obj) == client.ObjectKeyFromObject(member) {
+				data, err := patch.Data(obj)
+				if err != nil {
+					return err
+				}
+				if bytes.Contains(data, rejectedField) {
+					patchAttempts++
+					return writeErr
+				}
 			}
 			return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 		},
 	})
 
-	// A rejected legacy readiness write stops the member loop until retry.
+	// CAPI can save the condition even when the legacy readiness write fails.
+	// The helper error still stops the loop before sibling creation.
 	params.Client = rejectingClient
 	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(MatchError(ContainSubstring(writeErr.Error())))
 	g.Expect(patchAttempts).To(Equal(1))
 	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
 	g.Expect(member.Status.Ready).To(BeFalse())
+	expectModernHealth(g, member, clusterv1.ReadyCondition, metav1.ConditionTrue)
+	g.Expect(c.List(testContext, list, client.InNamespace(namespace.Name))).To(Succeed())
+	g.Expect(list.Items).To(HaveLen(1))
+
+	before := member.DeepCopy()
+	standard.Delete(member, clusterv1.ReadyCondition)
+	g.Expect(c.Status().Patch(testContext, member, client.MergeFrom(before))).To(Succeed())
+
+	// Rejecting the condition also stops the loop, even if the flag is saved.
+	rejectedField = []byte(`"conditions":`)
+	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(MatchError(ContainSubstring(writeErr.Error())))
+	g.Expect(patchAttempts).To(Equal(2))
+	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
+	g.Expect(member.Status.Ready).To(BeTrue())
 	g.Expect(standard.Get(member, clusterv1.ReadyCondition)).To(BeNil())
 	g.Expect(c.List(testContext, list, client.InNamespace(namespace.Name))).To(Succeed())
 	g.Expect(list.Items).To(HaveLen(1))
@@ -202,9 +231,6 @@ func TestPoolMemberProducerPreservesLegacyReadiness(t *testing.T) {
 	g.Expect(c.List(testContext, list, client.InNamespace(namespace.Name))).To(Succeed())
 	g.Expect(list.Items).To(HaveLen(2))
 	g.Expect(list.Items).To(ContainElement(HaveField("Spec.OCID", ptr.To(firstSiblingID))))
-	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
-	g.Expect(member.Status.Ready).To(BeTrue())
-	g.Expect(standard.Get(member, clusterv1.ReadyCondition)).To(BeNil())
 	for i := range list.Items {
 		if ptr.Deref(list.Items[i].Spec.OCID, "") == firstSiblingID {
 			sibling := list.Items[i].DeepCopy()
@@ -212,17 +238,56 @@ func TestPoolMemberProducerPreservesLegacyReadiness(t *testing.T) {
 		}
 	}
 
-	params.Client = rejectingClient
-	for _, ready := range []bool{false, true} {
+	nativeMember := &expnative.OCIMachinePoolMachine{}
+	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), nativeMember)).To(Succeed())
+	g.Expect(nativeMember.Status.Initialization.Provisioned).To(Equal(ptr.To(true)))
+	beforeInitialization := nativeMember.DeepCopy()
+	nativeMember.Status.Initialization.Provisioned = ptr.To(false)
+	g.Expect(c.Status().Patch(testContext, nativeMember, client.MergeFrom(beforeInitialization))).To(Succeed())
+	for _, ready := range []bool{true, false} {
 		params.SpecInfraMachines[0].Status.Ready = ready
 		g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(Succeed())
 		g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
+		// Legacy readiness records completed provisioning; the condition tracks current health.
 		g.Expect(member.Status.Ready).To(BeTrue())
 		g.Expect(member.UID).To(Equal(uid))
 		g.Expect(member.Spec.ProviderID).To(Equal(ptr.To("oci://observed")))
-		g.Expect(standard.Get(member, clusterv1.ReadyCondition)).To(BeNil())
-		g.Expect(patchAttempts).To(Equal(1))
+		g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), nativeMember)).To(Succeed())
+		g.Expect(nativeMember.Status.Initialization.Provisioned).To(Equal(ptr.To(true)))
+		status := metav1.ConditionFalse
+		if ready {
+			status = metav1.ConditionTrue
+		}
+		expectModernHealth(g, member, "Ready", status)
 	}
+
+	// A condition-only failure also stops sibling creation when the flag was already saved.
+	params.SpecInfraMachines[0].Status.Ready = true
+	laterSiblingID := "ocid1.instance.oc1..later-sibling"
+	params.SpecInfraMachines = append(params.SpecInfraMachines, expnative.OCIMachinePoolMachine{
+		Spec: expnative.OCIMachinePoolMachineSpec{OCID: ptr.To(laterSiblingID), ProviderID: ptr.To("oci://later-sibling"), InstanceName: ptr.To("later-sibling")},
+	})
+	params.Client = rejectingClient
+	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(MatchError(ContainSubstring(writeErr.Error())))
+	g.Expect(patchAttempts).To(Equal(3))
+	g.Expect(c.List(testContext, list, client.InNamespace(namespace.Name))).To(Succeed())
+	g.Expect(list.Items).To(HaveLen(2))
+	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
+	expectModernHealth(g, member, clusterv1.ReadyCondition, metav1.ConditionFalse)
+
+	params.Client = c
+	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(Succeed())
+	g.Expect(c.List(testContext, list, client.InNamespace(namespace.Name))).To(Succeed())
+	g.Expect(list.Items).To(HaveLen(3))
+	g.Expect(list.Items).To(ContainElement(HaveField("Spec.OCID", ptr.To(laterSiblingID))))
+	for i := range list.Items {
+		if ptr.Deref(list.Items[i].Spec.OCID, "") == laterSiblingID {
+			sibling := list.Items[i].DeepCopy()
+			t.Cleanup(func() { deleteAndIgnoreNotFound(t, sibling) })
+		}
+	}
+	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
+	expectModernHealth(g, member, clusterv1.ReadyCondition, metav1.ConditionTrue)
 }
 
 func setLegacyReady(t *testing.T, object client.Object, ready bool) {

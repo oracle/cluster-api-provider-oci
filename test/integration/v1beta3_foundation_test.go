@@ -198,6 +198,51 @@ func TestNativeControlPlanePreservesLegacyVersion(t *testing.T) {
 	}
 }
 
+func TestUnnamedLegacyFailureDomainDoesNotBlockNativeStatus(t *testing.T) {
+	g := NewWithT(t)
+	c, err := client.New(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "unnamed-failure-domain-"}}
+	g.Expect(c.Create(testContext, ns)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, ns) })
+
+	for _, kind := range []string{"OCICluster", "OCIManagedCluster"} {
+		for _, version := range []string{"v1beta1", "v1beta2"} {
+			t.Run(kind+"/"+version, func(t *testing.T) {
+				g := NewWithT(t)
+				name := strings.ToLower(kind) + "-" + version
+				legacy := bridgeObject(kind, version, ns.Name, name)
+				g.Expect(c.Create(testContext, legacy)).To(Succeed())
+				legacy.Object["status"] = map[string]any{
+					"failureDomains": map[string]any{
+						"":  map[string]any{},
+						"2": map[string]any{"attributes": map[string]any{"AvailabilityDomain": "ad-2"}},
+					},
+				}
+				g.Expect(c.Status().Update(testContext, legacy)).To(Succeed())
+
+				stored := bridgeObject(kind, "v1beta3", ns.Name, name)
+				key := client.ObjectKeyFromObject(legacy)
+				g.Expect(c.Get(testContext, key, stored)).To(Succeed())
+				domains, _, err := unstructured.NestedSlice(stored.Object, "status", "failureDomains")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(domains).To(ConsistOf(And(
+					HaveKeyWithValue("name", "2"),
+					HaveKeyWithValue("attributes", map[string]any{"AvailabilityDomain": "ad-2"}),
+				)))
+
+				before := stored.DeepCopy()
+				g.Expect(unstructured.SetNestedField(stored.Object, true, "status", "ready")).To(Succeed())
+				g.Expect(c.Status().Patch(testContext, stored, client.MergeFrom(before))).To(Succeed())
+				g.Expect(c.Get(testContext, key, legacy)).To(Succeed())
+				ready, _, err := unstructured.NestedBool(legacy.Object, "status", "ready")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(ready).To(BeTrue())
+			})
+		}
+	}
+}
+
 func TestV1Beta3SchemaValidationInIsolatedAPIServer(t *testing.T) {
 	g := NewWithT(t)
 	extensions, err := apiextensionsclient.NewForConfig(testEnvironment.Config)
