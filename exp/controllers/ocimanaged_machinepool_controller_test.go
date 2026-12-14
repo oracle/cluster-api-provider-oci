@@ -205,7 +205,31 @@ func TestNormalReconciliationFunction(t *testing.T) {
 		createPoolMachines      []infrav2exp.OCIMachinePoolMachine
 		deletePoolMachines      []clusterv1.Machine
 	}
+	waitingTest := func(name string, infrastructureProvisioned, controlPlaneReady bool) test {
+		return test{
+			name: name,
+			testSpecificSetup: func(_ *test, poolScope *scope.ManagedMachinePoolScope, _ *mock_containerengine.MockClient) {
+				poolScope.Cluster.Status.Initialization.InfrastructureProvisioned = common.Bool(infrastructureProvisioned)
+				poolScope.OCIManagedControlPlane.Status.Ready = controlPlaneReady
+				pool := poolScope.OCIManagedMachinePool
+				pool.Status.Ready = true
+				v1beta1conditions.MarkTrue(pool, infrav2exp.NodePoolReadyCondition)
+				v1beta2conditions.Set(pool, metav1.Condition{
+					Type:   string(infrav2exp.NodePoolReadyCondition),
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.ReadyReason,
+				})
+			},
+			validate: func(g *WithT, _ *test) {
+				g.Expect(ociManagedMachinePool.Status.Ready).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(ociManagedMachinePool, infrav2exp.NodePoolReadyCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsTrue(ociManagedMachinePool, string(infrav2exp.NodePoolReadyCondition))).To(BeTrue())
+			},
+		}
+	}
 	tests := []test{
+		waitingTest("preserves readiness while waiting for infrastructure", false, true),
+		waitingTest("preserves readiness while waiting for control plane", true, false),
 		{
 			name:               "node pool in creating state",
 			errorExpected:      false,
@@ -533,6 +557,14 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			name:          "node pool in update state",
 			errorExpected: false,
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
+				pool := machinePoolScope.OCIManagedMachinePool
+				pool.Status.Ready = true
+				v1beta1conditions.MarkTrue(pool, infrav2exp.NodePoolReadyCondition)
+				v1beta2conditions.Set(pool, metav1.Condition{
+					Type:   string(infrav2exp.NodePoolReadyCondition),
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.ReadyReason,
+				})
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
 				})).
@@ -543,6 +575,12 @@ func TestNormalReconciliationFunction(t *testing.T) {
 							FreeformTags:   tags,
 						},
 					}, nil)
+			},
+			validate: func(g *WithT, _ *test) {
+				g.Expect(ociManagedMachinePool.Status.NodepoolLifecycleState).To(Equal(string(oke.NodePoolLifecycleStateUpdating)))
+				g.Expect(ociManagedMachinePool.Status.Ready).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(ociManagedMachinePool, infrav2exp.NodePoolReadyCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsTrue(ociManagedMachinePool, string(infrav2exp.NodePoolReadyCondition))).To(BeTrue())
 			},
 		},
 	}

@@ -274,23 +274,11 @@ func (r *OCIVirtualMachinePoolReconciler) reconcileNormal(ctx context.Context, l
 	controllerutil.AddFinalizer(machinePoolScope.OCIVirtualMachinePool, infrav2exp.VirtualMachinePoolFinalizer)
 
 	if !ptr.ToBool(machinePoolScope.Cluster.Status.Initialization.InfrastructureProvisioned) {
-		v1beta2conditions.Set(machinePoolScope.OCIVirtualMachinePool, metav1.Condition{
-			Type:    string(infrav2exp.VirtualNodePoolReadyCondition),
-			Status:  metav1.ConditionFalse,
-			Reason:  infrastructurev1beta2.WaitingForClusterInfrastructureReason,
-			Message: "Waiting for cluster infrastructure",
-		})
 		logger.Info("Cluster infrastructure is not ready yet")
 		return reconcile.Result{}, nil
 	}
 
 	if !machinePoolScope.OCIManagedControlPlane.Status.Ready {
-		v1beta2conditions.Set(machinePoolScope.OCIVirtualMachinePool, metav1.Condition{
-			Type:    string(infrav2exp.VirtualNodePoolReadyCondition),
-			Status:  metav1.ConditionFalse,
-			Reason:  infrav2exp.WaitingForControlPlaneReason,
-			Message: "Waiting for the managed control plane",
-		})
 		logger.Info("Cluster control plane is not ready yet")
 		return reconcile.Result{}, nil
 	}
@@ -342,12 +330,6 @@ func (r *OCIVirtualMachinePoolReconciler) reconcileNormal(ctx context.Context, l
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	case oke.VirtualNodePoolLifecycleStateUpdating:
 		machinePoolScope.Info("Virtual Node Pool is updating")
-		v1beta2conditions.Set(machinePoolScope.OCIVirtualMachinePool, metav1.Condition{
-			Type:    string(infrav2exp.VirtualNodePoolReadyCondition),
-			Status:  metav1.ConditionFalse,
-			Reason:  infrav2exp.NodePoolUpdatingReason,
-			Message: "Waiting for the pool update",
-		})
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	case oke.VirtualNodePoolLifecycleStateActive:
 		machinePoolScope.Info("Virtual Node pool is active")

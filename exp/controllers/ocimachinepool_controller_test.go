@@ -523,6 +523,25 @@ func TestReconciliationFunction(t *testing.T) {
 	}
 	tests := []test{
 		{
+			name: "preserves readiness while waiting for infrastructure",
+			testSpecificSetup: func(_ *test, poolScope *scope.MachinePoolScope, _ *mock_computemanagement.MockClient) {
+				poolScope.Cluster.Status.Initialization.InfrastructureProvisioned = common.Bool(false)
+				pool := poolScope.OCIMachinePool
+				pool.Status.Ready = true
+				v1beta1conditions.MarkTrue(pool, infrav2exp.InstancePoolReadyCondition)
+				v1beta2conditions.Set(pool, metav1.Condition{
+					Type:   string(infrav2exp.InstancePoolReadyCondition),
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.ReadyReason,
+				})
+			},
+			validate: func(g *WithT, _ *test) {
+				g.Expect(ociMachinePool.Status.Ready).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(ociMachinePool, infrav2exp.InstancePoolReadyCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsTrue(ociMachinePool, string(infrav2exp.InstancePoolReadyCondition))).To(BeTrue())
+			},
+		},
+		{
 			name:               "bootstrap data not ready",
 			errorExpected:      false,
 			conditionAssertion: []conditionAssertion{{infrav2exp.InstancePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityInfo, infrastructurev1beta2.WaitingForBootstrapDataReason}},
