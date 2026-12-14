@@ -185,10 +185,8 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				Reason: clusterv1.NotDeletingReason,
 			})
 		}
-		if !hasNativePoolMemberFailure(ociMachinePool) {
-			if err := setPoolReadySummary(ociMachinePool, string(infrav3exp.InstancePoolReadyCondition), string(infrav3exp.LaunchTemplateReadyCondition)); err != nil && reterr == nil {
-				reterr = err
-			}
+		if err := setPoolReadySummary(ociMachinePool, string(infrav3exp.InstancePoolReadyCondition), string(infrav3exp.LaunchTemplateReadyCondition)); err != nil && reterr == nil {
+			reterr = err
 		}
 		ociutil.MirrorModernReady(ociMachinePool)
 		if err := machinePoolScope.Close(ctx); err != nil && reterr == nil {
@@ -579,21 +577,13 @@ func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err er
 	err = cloudutil.CreateMachinePoolMachinesIfNotExists(ctx, params)
 	if err != nil {
 		r.Recorder.Event(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "FailedToCreateNewMachines", err.Error())
-		conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   clusterv1.ReadyCondition,
-			Status: metav1.ConditionFalse,
-			Reason: infrav3exp.FailedToCreateNewMachinesReason,
-		})
+		markPoolMemberFailure(machinePoolScope.OCIMachinePool, infrav3exp.FailedToCreateNewMachinesReason)
 		return errors.Wrap(err, "failed to create missing machines")
 	}
 
 	err = cloudutil.DeleteOrphanedMachinePoolMachines(ctx, params)
 	if err != nil {
-		conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   clusterv1.ReadyCondition,
-			Status: metav1.ConditionFalse,
-			Reason: infrav3exp.FailedToDeleteOrphanedMachinesReason,
-		})
+		markPoolMemberFailure(machinePoolScope.OCIMachinePool, infrav3exp.FailedToDeleteOrphanedMachinesReason)
 		return errors.Wrap(err, "failed to delete orphaned machines")
 	}
 	clearRecoveredPoolMemberFailure(machinePoolScope.OCIMachinePool)
@@ -605,22 +595,19 @@ type poolReadinessConditions interface {
 	conditions.Setter
 }
 
-func setPoolReadySummary(pool poolReadinessConditions, componentTypes ...string) error {
-	if ready := v1beta1conditions.Get(pool, clusterv1.ReadyCondition); ready != nil && ready.Status == corev1.ConditionFalse && isPoolMemberFailureReason(ready.Reason) {
-		conditions.Set(pool, metav1.Condition{
-			Type:    clusterv1.ReadyCondition,
-			Status:  metav1.ConditionFalse,
-			Reason:  ready.Reason,
-			Message: ready.Message,
-		})
+func setPoolReadySummary(pool conditions.Setter, componentTypes ...string) error {
+	if hasNativePoolMemberFailure(pool) {
 		return nil
 	}
-	for _, componentType := range componentTypes {
-		if conditions.Has(pool, componentType) {
-			return conditions.SetSummaryCondition(pool, pool, clusterv1.ReadyCondition, conditions.ForConditionTypes(componentTypes))
-		}
-	}
-	return nil
+	return ociutil.SetReadySummary(pool, componentTypes...)
+}
+
+func markPoolMemberFailure(pool conditions.Setter, reason string) {
+	conditions.Set(pool, metav1.Condition{
+		Type:   clusterv1.ReadyCondition,
+		Status: metav1.ConditionFalse,
+		Reason: reason,
+	})
 }
 
 func clearRecoveredPoolMemberFailure(pool poolReadinessConditions) {

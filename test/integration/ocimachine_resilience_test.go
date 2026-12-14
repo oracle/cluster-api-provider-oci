@@ -25,6 +25,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	"github.com/oracle/oci-go-sdk/v65/common"
@@ -32,8 +33,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	nativeLegacy "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -64,6 +67,19 @@ func TestOCIMachineRecoversFromCloudFailuresAndPendingState(t *testing.T) {
 		g.Expect(condition).NotTo(BeNil())
 		g.Expect(condition.Status).To(Equal(corev1.ConditionFalse))
 		g.Expect(condition.Reason).To(Equal(infrastructurev1beta2.InstanceProvisionFailedReason))
+
+		infra := &unstructured.Unstructured{}
+		infra.SetGroupVersionKind(infrastructurev1beta3.GroupVersion.WithKind("OCIMachine"))
+		g.Expect(testEnvironment.GetAPIReader().Get(testContext, client.ObjectKeyFromObject(fixture.ociMachine), infra)).To(Succeed())
+		machine := &clusterv1.Machine{}
+		nativeLegacy.MarkTrue(machine, clusterv1.BootstrapReadyV1Beta1Condition)
+		nativeLegacy.SetMirror(machine, clusterv1.InfrastructureReadyV1Beta1Condition, nativeLegacy.UnstructuredGetter(infra))
+		nativeLegacy.SetSummary(machine, nativeLegacy.WithConditions(
+			clusterv1.InfrastructureReadyV1Beta1Condition,
+			clusterv1.BootstrapReadyV1Beta1Condition,
+		))
+		g.Expect(nativeLegacy.IsFalse(machine, clusterv1.InfrastructureReadyV1Beta1Condition)).To(BeTrue())
+		g.Expect(nativeLegacy.IsFalse(machine, clusterv1.ReadyV1Beta1Condition)).To(BeTrue())
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 	waitForWarningEvent(t, fixture.namespace.Name, fixture.ociMachine.Name, "ReconcileError", "injected instance launch failure")
 

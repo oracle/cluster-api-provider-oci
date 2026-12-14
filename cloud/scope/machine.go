@@ -49,7 +49,6 @@ import (
 	k8sptr "k8s.io/utils/ptr"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -678,8 +677,10 @@ func (m *MachineScope) GetMachineByDisplayName(ctx context.Context, name string)
 
 // PatchObject persists the cluster configuration and status.
 func (m *MachineScope) PatchObject(ctx context.Context) error {
-	v1beta1conditions.SetSummary(m.OCIMachine)
-	ociutil.MirrorLegacyReady(m.OCIMachine)
+	if err := ociutil.SetReadySummary(m.OCIMachine, string(infrastructurev1beta3.InstanceReadyCondition)); err != nil {
+		return err
+	}
+	ociutil.MirrorModernReady(m.OCIMachine)
 	return m.patchHelper.Patch(ctx, m.OCIMachine, patch.WithOwnedConditions{
 		Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrastructurev1beta3.InstanceReadyCondition)},
 	})

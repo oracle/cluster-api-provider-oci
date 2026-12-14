@@ -263,6 +263,7 @@ func TestInstancePoolReadinessWhenTemplateLookupTimesOut(t *testing.T) {
 		lifecycle         core.InstancePoolLifecycleStateEnum
 		wantReady         metav1.ConditionStatus
 		previouslyUnready bool
+		legacyFailure     bool
 	}{
 		{name: "provisioning pool", lifecycle: core.InstancePoolLifecycleStateProvisioning, wantReady: metav1.ConditionFalse},
 		{name: "starting pool", lifecycle: core.InstancePoolLifecycleStateStarting, wantReady: metav1.ConditionFalse},
@@ -273,6 +274,7 @@ func TestInstancePoolReadinessWhenTemplateLookupTimesOut(t *testing.T) {
 		{name: "terminated pool", lifecycle: core.InstancePoolLifecycleStateTerminated, wantReady: metav1.ConditionFalse},
 		{name: "lookup omits lifecycle state", wantReady: metav1.ConditionTrue},
 		{name: "running pool", lifecycle: core.InstancePoolLifecycleStateRunning, wantReady: metav1.ConditionTrue},
+		{name: "running pool with a stale legacy member failure", lifecycle: core.InstancePoolLifecycleStateRunning, legacyFailure: true, wantReady: metav1.ConditionTrue},
 		{name: "previously unready running pool", lifecycle: core.InstancePoolLifecycleStateRunning, previouslyUnready: true, wantReady: metav1.ConditionFalse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,6 +293,9 @@ func TestInstancePoolReadinessWhenTemplateLookupTimesOut(t *testing.T) {
 				for _, typ := range []string{clusterv1.ReadyCondition, string(infrav3exp.InstancePoolReadyCondition)} {
 					conditions.Set(pool, metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: infrav3exp.InstancePoolNotReadyReason})
 				}
+			}
+			if tc.legacyFailure {
+				v1beta1conditions.MarkFalse(pool, clusterv1.ReadyCondition, infrav3exp.FailedToCreateNewMachinesReason, clusterv1.ConditionSeverityWarning, "")
 			}
 			owner := getMachinePool()
 			owner.Spec.Template.Spec.Bootstrap.DataSecretName = common.String("bootstrap")
@@ -319,6 +324,7 @@ func TestInstancePoolReadinessWhenTemplateLookupTimesOut(t *testing.T) {
 			g.Expect(v1beta1conditions.Get(stored, infrav3exp.InstancePoolReadyCondition)).To(HaveField("Status", corev1.ConditionStatus(tc.wantReady)))
 			g.Expect(conditions.Get(stored, string(infrav3exp.InstancePoolReadyCondition))).To(HaveField("Status", tc.wantReady))
 			g.Expect(conditions.Get(stored, clusterv1.ReadyCondition)).To(HaveField("Status", tc.wantReady))
+			g.Expect(v1beta1conditions.Get(stored, clusterv1.ReadyCondition)).To(HaveField("Status", corev1.ConditionStatus(tc.wantReady)))
 			g.Expect(stored.Status.Ready).To(BeTrue())
 		})
 	}

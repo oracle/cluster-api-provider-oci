@@ -140,7 +140,6 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Always close the scope when exiting this function so we can persist any OCICluster changes.
 	defer func() {
 		logger.Info("Closing cluster scope")
-		v1beta1conditions.SetSummary(ociCluster)
 		if !ociCluster.GetDeletionTimestamp().IsZero() {
 			conditions.Set(ociCluster, metav1.Condition{
 				Type:   clusterv1.DeletingCondition,
@@ -155,7 +154,10 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			})
 		}
 
-		ociutil.MirrorLegacyReady(ociCluster)
+		if err := ociutil.SetReadySummary(ociCluster, string(infrastructurev1beta3.ClusterReadyCondition)); err != nil && reterr == nil {
+			reterr = err
+		}
+		ociutil.MirrorModernReady(ociCluster)
 		if err := helper.Patch(ctx, ociCluster, patch.WithOwnedConditions{
 			Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrastructurev1beta3.ClusterReadyCondition)},
 		}); err != nil && reterr == nil {

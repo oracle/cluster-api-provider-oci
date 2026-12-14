@@ -17,7 +17,7 @@
 package ociutil
 
 import (
-	"regexp"
+	"slices"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,46 +27,26 @@ import (
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 )
 
-// Match the reason validation in the metav1.Condition CRD schema.
-const maxConditionReasonLength = 1024
-
-var conditionReasonPattern = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
-
 const (
+	maxModernConditionMessageLength = 32768
 	maxLegacyConditionReasonLength  = 256
 	maxLegacyConditionMessageLength = 10240
 )
 
-// MirrorLegacyReady publishes the existing Ready result in the modern condition list.
-func MirrorLegacyReady(object interface {
-	v1beta1conditions.Getter
-	conditions.Setter
-}) {
-	ready := v1beta1conditions.Get(object, clusterv1.ReadyCondition)
-	if ready == nil {
-		if conditions.Has(object, clusterv1.ReadyCondition) {
-			conditions.Delete(object, clusterv1.ReadyCondition)
-		}
-		return
+// SetReadySummary calculates native Ready once there is a component observation.
+func SetReadySummary(object conditions.Setter, componentTypes ...string) error {
+	if !slices.ContainsFunc(componentTypes, func(conditionType string) bool {
+		return conditions.Has(object, conditionType)
+	}) {
+		return nil
 	}
-
-	status, reason := metav1.ConditionUnknown, clusterv1.ReadyUnknownReason
-	switch metav1.ConditionStatus(ready.Status) {
-	case metav1.ConditionTrue:
-		status, reason = metav1.ConditionTrue, clusterv1.ReadyReason
-	case metav1.ConditionFalse:
-		status, reason = metav1.ConditionFalse, clusterv1.NotReadyReason
+	summary, err := conditions.NewSummaryCondition(object, clusterv1.ReadyCondition, conditions.ForConditionTypes(componentTypes))
+	if err != nil {
+		return err
 	}
-	if len(ready.Reason) <= maxConditionReasonLength && conditionReasonPattern.MatchString(ready.Reason) {
-		reason = ready.Reason
-	}
-	conditions.Set(object, metav1.Condition{
-		Type:               clusterv1.ReadyCondition,
-		Status:             status,
-		Reason:             reason,
-		Message:            ready.Message,
-		LastTransitionTime: ready.LastTransitionTime,
-	})
+	summary.Message = truncateConditionMessage(summary.Message, maxModernConditionMessageLength)
+	conditions.Set(object, *summary)
+	return nil
 }
 
 // MirrorModernReady publishes an observed native Ready result for legacy readers.
@@ -91,13 +71,19 @@ func MirrorModernReady(object interface {
 		fallbackReason = clusterv1.ReadyReason
 	case metav1.ConditionFalse:
 		fallbackReason = clusterv1.NotReadyReason
+		// CAPI's legacy summary ranks False with empty severity below True.
 		legacy.Severity = clusterv1.ConditionSeverityWarning
 	}
 	if legacy.Reason == "" || len(legacy.Reason) > maxLegacyConditionReasonLength {
 		legacy.Reason = fallbackReason
 	}
-	if utf8.RuneCountInString(legacy.Message) > maxLegacyConditionMessageLength {
-		legacy.Message = string([]rune(legacy.Message)[:maxLegacyConditionMessageLength])
-	}
+	legacy.Message = truncateConditionMessage(legacy.Message, maxLegacyConditionMessageLength)
 	v1beta1conditions.SetWithCustomLastTransitionTime(object, legacy)
+}
+
+func truncateConditionMessage(message string, limit int) string {
+	if utf8.RuneCountInString(message) > limit {
+		return string([]rune(message)[:limit])
+	}
+	return message
 }

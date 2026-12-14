@@ -183,6 +183,7 @@ func (r *OCIManagedMachinePoolReconciler) Reconcile(ctx context.Context, req ctr
 		if err := setPoolReadySummary(ociManagedMachinePool, string(infrav3exp.NodePoolReadyCondition)); err != nil && reterr == nil {
 			reterr = err
 		}
+		ociutil.MirrorModernReady(ociManagedMachinePool)
 		if err := machinePoolScope.Close(ctx); err != nil && reterr == nil {
 			reterr = err
 		}
@@ -443,13 +444,13 @@ func (r *OCIManagedMachinePoolReconciler) reconcileManagedMachines(ctx context.C
 	err = cloudutil.CreateMachinePoolMachinesIfNotExists(ctx, params)
 	if err != nil {
 		r.Recorder.Event(machinePoolScope.OCIManagedMachinePool, corev1.EventTypeWarning, "FailedToCreateNewMachines", err.Error())
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIManagedMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToCreateNewMachinesReason, clusterv1.ConditionSeverityWarning, "")
+		markPoolMemberFailure(machinePoolScope.OCIManagedMachinePool, infrav3exp.FailedToCreateNewMachinesReason)
 		return errors.Wrap(err, "failed to create missing machines")
 	}
 
 	err = cloudutil.DeleteOrphanedMachinePoolMachines(ctx, params)
 	if err != nil {
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIManagedMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToDeleteOrphanedMachinesReason, clusterv1.ConditionSeverityWarning, "")
+		markPoolMemberFailure(machinePoolScope.OCIManagedMachinePool, infrav3exp.FailedToDeleteOrphanedMachinesReason)
 		return errors.Wrap(err, "failed to delete orphaned machines")
 	}
 	clearRecoveredPoolMemberFailure(machinePoolScope.OCIManagedMachinePool)

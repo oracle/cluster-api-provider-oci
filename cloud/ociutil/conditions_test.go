@@ -30,70 +30,35 @@ import (
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 )
 
-func TestMirrorLegacyReady(t *testing.T) {
+func TestSetReadySummaryUsesModernComponents(t *testing.T) {
 	g := NewWithT(t)
-	cluster := &infrav1.OCICluster{
-		ObjectMeta: metav1.ObjectMeta{Generation: 3},
-	}
-	ociutil.MirrorLegacyReady(cluster)
-	g.Expect(cluster.Status.Conditions).To(BeNil())
-
-	cases := []struct {
-		name       string
-		status     corev1.ConditionStatus
-		reason     string
-		wantReason string
-	}{
-		{name: "ready without a reason", status: corev1.ConditionTrue, wantReason: clusterv1.ReadyReason},
-		{name: "not ready without a reason", status: corev1.ConditionFalse, wantReason: clusterv1.NotReadyReason},
-		{name: "unknown without a reason", status: corev1.ConditionUnknown, wantReason: clusterv1.ReadyUnknownReason},
-		{
-			name: "waiting for bootstrap data", status: corev1.ConditionFalse,
-			reason: infrav1.WaitingForBootstrapDataReason, wantReason: infrav1.WaitingForBootstrapDataReason,
-		},
-		{
-			name: "instance provisioning failed", status: corev1.ConditionFalse,
-			reason: infrav1.InstanceProvisionFailedReason, wantReason: infrav1.InstanceProvisionFailedReason,
-		},
-		{
-			name: "invalid reason", status: corev1.ConditionFalse,
-			reason: "waiting for bootstrap data", wantReason: clusterv1.NotReadyReason,
-		},
-		{
-			name: "oversized reason", status: corev1.ConditionFalse,
-			reason: strings.Repeat("A", 1025), wantReason: clusterv1.NotReadyReason,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			g := NewWithT(t)
-			v1beta1conditions.Set(cluster, &clusterv1.Condition{
-				Type:    clusterv1.ReadyCondition,
-				Status:  tc.status,
-				Reason:  tc.reason,
-				Message: "Legacy summary",
-			})
-			ociutil.MirrorLegacyReady(cluster)
-
-			ready := conditions.Get(cluster, clusterv1.ReadyCondition)
-			g.Expect(ready).NotTo(BeNil())
-			g.Expect(ready.Status).To(Equal(metav1.ConditionStatus(tc.status)))
-			g.Expect(ready.Reason).To(Equal(tc.wantReason))
-			g.Expect(ready.Message).To(Equal("Legacy summary"))
-			g.Expect(ready.ObservedGeneration).To(Equal(int64(3)))
-		})
-	}
+	cluster := &infrav1.OCICluster{ObjectMeta: metav1.ObjectMeta{Generation: 3}}
+	componentType := string(infrav1.ClusterReadyCondition)
+	v1beta1conditions.MarkFalse(cluster, clusterv1.ReadyCondition, "StaleFailure", clusterv1.ConditionSeverityWarning, "")
+	conditions.Set(cluster, metav1.Condition{
+		Type: clusterv1.DeletingCondition, Status: metav1.ConditionFalse, Reason: clusterv1.NotDeletingReason,
+	})
+	g.Expect(ociutil.SetReadySummary(cluster, componentType)).To(Succeed())
+	g.Expect(conditions.Get(cluster, clusterv1.ReadyCondition)).To(BeNil())
 
 	conditions.Set(cluster, metav1.Condition{
-		Type:   clusterv1.DeletingCondition,
-		Status: metav1.ConditionTrue,
-		Reason: clusterv1.DeletingReason,
+		Type: componentType, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason,
 	})
-	v1beta1conditions.Delete(cluster, clusterv1.ReadyCondition)
-	ociutil.MirrorLegacyReady(cluster)
+	g.Expect(ociutil.SetReadySummary(cluster, componentType)).To(Succeed())
+	ociutil.MirrorModernReady(cluster)
+	g.Expect(conditions.IsTrue(cluster, clusterv1.ReadyCondition)).To(BeTrue())
+	g.Expect(v1beta1conditions.IsTrue(cluster, clusterv1.ReadyCondition)).To(BeTrue())
+	g.Expect(conditions.Get(cluster, clusterv1.ReadyCondition).ObservedGeneration).To(Equal(int64(3)))
 
-	g.Expect(conditions.Get(cluster, clusterv1.ReadyCondition)).To(BeNil())
-	g.Expect(conditions.IsTrue(cluster, clusterv1.DeletingCondition)).To(BeTrue())
+	conditions.Set(cluster, metav1.Condition{
+		Type:    componentType,
+		Status:  metav1.ConditionFalse,
+		Reason:  infrav1.VcnReconciliationFailedReason,
+		Message: strings.Repeat("x", 32768),
+	})
+	g.Expect(ociutil.SetReadySummary(cluster, componentType)).To(Succeed())
+	g.Expect(conditions.Get(cluster, clusterv1.ReadyCondition)).To(HaveField("Message", HaveLen(32768)))
+	g.Expect(conditions.IsFalse(cluster, clusterv1.ReadyCondition)).To(BeTrue())
 }
 
 func TestMirrorModernReady(t *testing.T) {

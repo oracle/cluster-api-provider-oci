@@ -30,6 +30,7 @@ import (
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
 	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/config"
+	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	infrav3exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	"github.com/oracle/oci-go-sdk/v65/common"
@@ -378,6 +379,7 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 				Status: memberStatus,
 				Reason: memberReason,
 			})
+			ociutil.MirrorModernReady(&actualMachine)
 			if err := helper.Patch(ctx, &actualMachine, patch.WithOwnedConditions{
 				Conditions: []string{clusterv1.ReadyCondition},
 			}); err != nil {

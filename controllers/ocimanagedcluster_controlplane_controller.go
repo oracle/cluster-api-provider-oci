@@ -146,7 +146,6 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 	// Always close the scope when exiting this function so we can persist any OCIManagedCluster changes.
 	defer func() {
 		logger.Info("Closing control plane scope")
-		v1beta1conditions.SetSummary(controlPlane)
 		if !controlPlane.GetDeletionTimestamp().IsZero() {
 			conditions.Set(controlPlane, metav1.Condition{
 				Type:   clusterv1.DeletingCondition,
@@ -184,8 +183,12 @@ func (r *OCIManagedClusterControlPlaneReconciler) Reconcile(ctx context.Context,
 			}
 		}
 
+		if err := ociutil.SetReadySummary(controlPlane, string(infrastructurev1beta3.ControlPlaneReadyCondition)); err != nil && reterr == nil {
+			reterr = err
+		}
+		ociutil.MirrorModernReady(controlPlane)
 		if err := helper.Patch(ctx, controlPlane, patch.WithOwnedConditions{
-			Conditions: []string{clusterv1.AvailableCondition, clusterv1.DeletingCondition, string(infrastructurev1beta3.ControlPlaneReadyCondition)},
+			Conditions: []string{clusterv1.ReadyCondition, clusterv1.AvailableCondition, clusterv1.DeletingCondition, string(infrastructurev1beta3.ControlPlaneReadyCondition)},
 		}); err != nil && reterr == nil {
 			reterr = err
 		}

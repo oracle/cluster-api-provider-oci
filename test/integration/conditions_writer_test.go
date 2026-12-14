@@ -125,8 +125,8 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 		Status: metav1.ConditionFalse,
 		Reason: "NotDeleting",
 	})
-	nativeLegacy.SetSummary(hub)
-	ociutil.MirrorLegacyReady(hub)
+	g.Expect(ociutil.SetReadySummary(hub, string(native.InstanceReadyCondition))).To(Succeed())
+	ociutil.MirrorModernReady(hub)
 	g.Expect(helper.Patch(testContext, hub, patch.WithOwnedConditions{
 		Conditions: []string{"Ready", "Deleting", "InstanceReady"},
 	})).To(Succeed())
@@ -263,6 +263,24 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 		expectModernHealth(g, member, "Ready", status)
 	}
 
+	// Legacy CAPI readers must report the member as unready even when bootstrap
+	// succeeded and the member's provisioning milestone is already true.
+	for _, version := range []string{"v1beta2", "v1beta3"} {
+		infra := bridgeObject("OCIMachinePoolMachine", version, member.Namespace, member.Name)
+		g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), infra)).To(Succeed())
+		ready, err := conditions.UnstructuredGet(infra, clusterv1.ReadyCondition)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ready).To(HaveField("Status", metav1.ConditionFalse), "API version %s", version)
+		machine := &clusterv1.Machine{}
+		nativeLegacy.MarkTrue(machine, clusterv1.BootstrapReadyV1Beta1Condition)
+		nativeLegacy.SetMirror(machine, clusterv1.InfrastructureReadyV1Beta1Condition, nativeLegacy.UnstructuredGetter(infra))
+		nativeLegacy.SetSummary(machine, nativeLegacy.WithConditions(
+			clusterv1.BootstrapReadyV1Beta1Condition, clusterv1.InfrastructureReadyV1Beta1Condition,
+		))
+		g.Expect(nativeLegacy.GetSeverity(machine, clusterv1.InfrastructureReadyV1Beta1Condition)).To(Equal(ptr.To(clusterv1.ConditionSeverityWarning)), "API version %s", version)
+		g.Expect(nativeLegacy.IsFalse(machine, clusterv1.ReadyV1Beta1Condition)).To(BeTrue(), "API version %s", version)
+	}
+
 	// A condition-only failure also stops sibling creation when the milestone was already saved.
 	params.SpecInfraMachines[0].Status.Initialization.Provisioned = ptr.To(true)
 	laterSiblingID := "ocid1.instance.oc1..later-sibling"
@@ -365,6 +383,10 @@ func TestNativePoolReadyRecoversAfterMemberWriteFailure(t *testing.T) {
 	g.Expect(nativeLegacy.Get(pool, clusterv1.ReadyCondition)).To(HaveField("Reason", expnative.FailedToCreateNewMachinesReason))
 	g.Expect(conditions.Get(pool, clusterv1.ReadyCondition)).To(HaveField("Reason", expnative.FailedToCreateNewMachinesReason))
 	g.Expect(conditions.IsFalse(pool, clusterv1.ReadyCondition)).To(BeTrue())
+	legacyView := &expinfrav1.OCIMachinePool{}
+	g.Expect(c.Get(testContext, poolKey, legacyView)).To(Succeed())
+	g.Expect(legacy.IsFalse(legacyView, clusterv1beta1.ReadyCondition)).To(BeTrue())
+	g.Expect(legacy.Get(legacyView, clusterv1beta1.ReadyCondition)).To(HaveField("Severity", clusterv1beta1.ConditionSeverityWarning))
 
 	_, err = reconciler.Reconcile(testContext, request)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -374,7 +396,6 @@ func TestNativePoolReadyRecoversAfterMemberWriteFailure(t *testing.T) {
 	g.Expect(c.Get(testContext, poolKey, pool)).To(Succeed())
 	g.Expect(conditions.IsTrue(pool, clusterv1.ReadyCondition)).To(BeTrue())
 	g.Expect(nativeLegacy.IsTrue(pool, clusterv1.ReadyCondition)).To(BeTrue())
-	legacyView := &expinfrav1.OCIMachinePool{}
 	g.Expect(c.Get(testContext, poolKey, legacyView)).To(Succeed())
 	g.Expect(legacy.IsTrue(legacyView, clusterv1beta1.ReadyCondition)).To(BeTrue())
 	expectReadyMatchesLegacy(g, legacyView)
