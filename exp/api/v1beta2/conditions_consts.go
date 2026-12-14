@@ -19,10 +19,6 @@ package v1beta2
 import clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 
 const (
-	// WaitingForControlPlaneReason indicates that the managed control plane is not ready.
-	WaitingForControlPlaneReason = "WaitingForControlPlane"
-	// NodePoolUpdatingReason indicates that a managed or virtual node pool is updating.
-	NodePoolUpdatingReason = "Updating"
 	// FailedToCreateNewMachinesReason indicates that member records could not be created or updated.
 	FailedToCreateNewMachinesReason = "FailedToCreateNewMachines"
 	// FailedToDeleteOrphanedMachinesReason indicates that orphaned member records could not be deleted.

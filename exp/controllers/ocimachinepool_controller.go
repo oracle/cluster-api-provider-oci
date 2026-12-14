@@ -321,12 +321,6 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 	}
 
 	if !ptr.ToBool(machinePoolScope.Cluster.Status.Initialization.InfrastructureProvisioned) {
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:    string(infrav2exp.InstancePoolReadyCondition),
-			Status:  metav1.ConditionFalse,
-			Reason:  infrastructurev1beta2.WaitingForClusterInfrastructureReason,
-			Message: "Waiting for cluster infrastructure",
-		})
 		logger.Info("Cluster infrastructure is not ready yet")
 		return reconcile.Result{}, nil
 	}
