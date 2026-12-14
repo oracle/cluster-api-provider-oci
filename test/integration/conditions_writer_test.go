@@ -30,10 +30,12 @@ import (
 	infrav1 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
 	native "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
+	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	cloudutil "github.com/oracle/cluster-api-provider-oci/cloud/util"
 	"github.com/oracle/cluster-api-provider-oci/controllers"
 	expinfrav1 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
 	expnative "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
+	expcontrollers "github.com/oracle/cluster-api-provider-oci/exp/controllers"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -50,6 +52,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func expectModernHealth(g Gomega, object interface {
@@ -287,6 +290,92 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 	}
 	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
 	expectModernHealth(g, member, clusterv1.ReadyCondition, metav1.ConditionTrue)
+}
+
+func TestNativePoolReadyRecoversAfterMemberWriteFailure(t *testing.T) {
+	g := NewWithT(t)
+	fakeOCI.reset()
+	fixture := createInstancePoolFixture(t, false, 2)
+	c, err := client.NewWithWatch(testEnvironment.Config, client.Options{Scheme: integrationScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	pool := &expnative.OCIMachinePool{}
+	poolKey := client.ObjectKeyFromObject(fixture.ociMachinePool)
+	g.Expect(c.Get(testContext, poolKey, pool)).To(Succeed())
+	pool.Status.Ready = true
+	pool.Status.Initialization.Provisioned = ptr.To(true)
+	g.Expect(c.Status().Update(testContext, pool)).To(Succeed())
+	t.Cleanup(func() {
+		g.Expect(c.Get(testContext, poolKey, pool)).To(Succeed())
+		before := pool.DeepCopy()
+		if controllerutil.RemoveFinalizer(pool, expnative.MachinePoolFinalizer) {
+			g.Expect(c.Patch(testContext, pool, client.MergeFrom(before))).To(Succeed())
+		}
+	})
+
+	member := &expnative.OCIMachinePoolMachine{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "existing-member", Namespace: fixture.namespace.Name,
+			Labels: map[string]string{
+				clusterv1.ClusterNameLabel: fixture.cluster.Name, clusterv1.MachinePoolNameLabel: fixture.machinePool.Name,
+			},
+		},
+		Spec: expnative.OCIMachinePoolMachineSpec{
+			OCID: ptr.To("ocid1.instance.oc1..pool-node-1"), ProviderID: ptr.To("oci://pool-node-1"), InstanceName: ptr.To("instance-pool-node-1"),
+		},
+	}
+	g.Expect(c.Create(testContext, member)).To(Succeed())
+	member.Status.Initialization.Provisioned = ptr.To(true)
+	g.Expect(c.Status().Update(testContext, member)).To(Succeed())
+	memberKey := client.ObjectKeyFromObject(member)
+
+	writeErr := errors.New("injected member readiness rejection")
+	rejected := false
+	reconcileClient := interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			switch stored := obj.(type) {
+			case *clusterv1.Cluster:
+				// Keep the cluster paused for the test manager and drive this reconciler directly.
+				stored.Spec.Paused = ptr.To(false)
+			case *expnative.OCIMachinePool:
+				stored.SetGroupVersionKind(expnative.GroupVersion.WithKind("OCIMachinePool"))
+			}
+			return nil
+		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if !rejected && subresource == "status" && client.ObjectKeyFromObject(obj) == memberKey {
+				rejected = true
+				return writeErr
+			}
+			return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	reconciler := &expcontrollers.OCIMachinePoolReconciler{
+		Client: reconcileClient, Region: scope.MockTestRegion, ClientProvider: integrationClientProvider,
+		Recorder: record.NewFakeRecorder(64),
+	}
+	request := ctrl.Request{NamespacedName: poolKey}
+	_, err = reconciler.Reconcile(testContext, request)
+	g.Expect(err).To(MatchError(ContainSubstring(writeErr.Error())))
+	g.Expect(rejected).To(BeTrue())
+	g.Expect(c.Get(testContext, poolKey, pool)).To(Succeed())
+	g.Expect(pool.Status.Ready).To(BeTrue())
+	g.Expect(nativeLegacy.Get(pool, clusterv1.ReadyCondition)).To(HaveField("Reason", expnative.FailedToCreateNewMachinesReason))
+	g.Expect(conditions.Get(pool, clusterv1.ReadyCondition)).To(HaveField("Reason", expnative.FailedToCreateNewMachinesReason))
+	g.Expect(conditions.IsFalse(pool, clusterv1.ReadyCondition)).To(BeTrue())
+
+	_, err = reconciler.Reconcile(testContext, request)
+	g.Expect(err).NotTo(HaveOccurred())
+	members := &expnative.OCIMachinePoolMachineList{}
+	g.Expect(c.List(testContext, members, client.InNamespace(pool.Namespace))).To(Succeed())
+	g.Expect(members.Items).To(HaveLen(2))
+	g.Expect(c.Get(testContext, poolKey, pool)).To(Succeed())
+	g.Expect(conditions.IsTrue(pool, clusterv1.ReadyCondition)).To(BeTrue())
+	g.Expect(nativeLegacy.Get(pool, clusterv1.ReadyCondition)).To(BeNil())
+	g.Expect(pool.Status.Ready).To(BeTrue())
+	g.Expect(pool.Status.Initialization.Provisioned).To(Equal(ptr.To(true)))
 }
 
 func setLegacyReady(t *testing.T, object client.Object, ready bool) {

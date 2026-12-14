@@ -153,7 +153,7 @@ func TestInstancePoolResizeReadiness(t *testing.T) {
 			stored := &infrav3exp.OCIMachinePool{}
 			g.Expect(live.Get(ctx, key, stored)).To(Succeed())
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(conditions.Get(stored, clusterv1.ReadyCondition)).To(BeNil())
+			g.Expect(conditions.Get(stored, clusterv1.ReadyCondition)).To(HaveField("Status", tc.wantInstanceReady))
 			g.Expect(v1beta1conditions.Get(stored, infrav3exp.InstancePoolReadyCondition)).
 				To(HaveField("Status", corev1.ConditionStatus(tc.wantInstanceReady)))
 			g.Expect(conditions.Get(stored, string(infrav3exp.InstancePoolReadyCondition))).To(HaveField("Status", tc.wantInstanceReady))
@@ -313,7 +313,7 @@ func TestInstancePoolReadinessWhenTemplateLookupTimesOut(t *testing.T) {
 			g.Expect(kubeClient.Get(ctx, key, stored)).To(Succeed())
 			g.Expect(v1beta1conditions.Get(stored, infrav3exp.InstancePoolReadyCondition)).To(HaveField("Status", corev1.ConditionStatus(tc.wantReady)))
 			g.Expect(conditions.Get(stored, string(infrav3exp.InstancePoolReadyCondition))).To(HaveField("Status", tc.wantReady))
-			g.Expect(conditions.Get(stored, clusterv1.ReadyCondition)).To(BeNil())
+			g.Expect(conditions.Get(stored, clusterv1.ReadyCondition)).To(HaveField("Status", tc.wantReady))
 			g.Expect(stored.Status.Ready).To(BeTrue())
 		})
 	}

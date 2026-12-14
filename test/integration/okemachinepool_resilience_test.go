@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -77,7 +78,7 @@ func TestOCIManagedMachinePoolRecoversFromCloudFailuresAndAsyncStates(t *testing
 		g.Expect(stored.Spec.ID).NotTo(BeNil())
 		nodePoolID = *stored.Spec.ID
 		g.Expect(stored.Status.Ready).To(BeFalse())
-		expectReadyMatchesLegacy(g, stored)
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionFalse)
 		expectModernHealth(g, stored, string(infrav2exp.NodePoolReadyCondition), metav1.ConditionFalse)
 		g.Expect(stored.Status.NodepoolLifecycleState).To(Equal(string(oke.NodePoolLifecycleStateCreating)))
 		condition := v1beta1conditions.Get(stored, infrav2exp.NodePoolReadyCondition)
@@ -112,7 +113,7 @@ func TestOCIManagedMachinePoolRecoversFromCloudFailuresAndAsyncStates(t *testing
 		stored := &infrav2exp.OCIManagedMachinePool{}
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, key, stored)).To(Succeed())
 		g.Expect(stored.Status.Ready).To(BeTrue())
-		expectReadyMatchesLegacy(g, stored)
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionTrue)
 		expectModernHealth(g, stored, string(infrav2exp.NodePoolReadyCondition), metav1.ConditionTrue)
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
@@ -139,7 +140,7 @@ func TestOCIManagedMachinePoolRecoversFromCloudFailuresAndAsyncStates(t *testing
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, key, stored)).To(Succeed())
 		g.Expect(stored.DeletionTimestamp.IsZero()).To(BeFalse())
 		expectModernHealth(g, stored, "Deleting", metav1.ConditionTrue)
-		expectReadyMatchesLegacy(g, stored)
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionTrue)
 		g.Expect(controllerutil.ContainsFinalizer(stored, infrav2exp.ManagedMachinePoolFinalizer)).To(BeTrue())
 		active, _, _, deletes, _ := fakeOCI.oke.nodePoolCounts()
 		g.Expect(active).To(Equal(1))
@@ -200,7 +201,7 @@ func TestOCIVirtualMachinePoolRecoversFromCloudFailuresAndAsyncStates(t *testing
 		g.Expect(stored.Spec.ID).NotTo(BeNil())
 		poolID = *stored.Spec.ID
 		g.Expect(stored.Status.Ready).To(BeFalse())
-		expectReadyMatchesLegacy(g, stored)
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionFalse)
 		expectModernHealth(g, stored, string(infrav2exp.VirtualNodePoolReadyCondition), metav1.ConditionFalse)
 		g.Expect(stored.Status.NodepoolLifecycleState).To(Equal(string(oke.VirtualNodePoolLifecycleStateCreating)))
 		condition := v1beta1conditions.Get(stored, infrav2exp.VirtualNodePoolReadyCondition)
@@ -234,7 +235,7 @@ func TestOCIVirtualMachinePoolRecoversFromCloudFailuresAndAsyncStates(t *testing
 		stored := &infrav2exp.OCIVirtualMachinePool{}
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, key, stored)).To(Succeed())
 		g.Expect(stored.Status.Ready).To(BeTrue())
-		expectReadyMatchesLegacy(g, stored)
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionTrue)
 		expectModernHealth(g, stored, string(infrav2exp.VirtualNodePoolReadyCondition), metav1.ConditionTrue)
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
@@ -260,7 +261,7 @@ func TestOCIVirtualMachinePoolRecoversFromCloudFailuresAndAsyncStates(t *testing
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, key, stored)).To(Succeed())
 		g.Expect(stored.DeletionTimestamp.IsZero()).To(BeFalse())
 		expectModernHealth(g, stored, "Deleting", metav1.ConditionTrue)
-		expectReadyMatchesLegacy(g, stored)
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, metav1.ConditionTrue)
 		g.Expect(controllerutil.ContainsFinalizer(stored, infrav2exp.VirtualMachinePoolFinalizer)).To(BeTrue())
 		active, _, _, deletes, _ := fakeOCI.oke.virtualNodePoolCounts()
 		g.Expect(active).To(Equal(1))

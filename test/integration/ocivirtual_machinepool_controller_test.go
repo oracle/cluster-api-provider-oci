@@ -218,7 +218,12 @@ func waitForVirtualMachinePool(t *testing.T, key client.ObjectKey, replicas, mac
 		fakeSize, listCalls, lastListSize := fakeOCI.oke.virtualNodePoolDebug()
 		g.Expect(stored.Spec.ProviderIDList).To(HaveLen(replicas), "fake size %d after %d virtual-node lists; last list returned %d", fakeSize, listCalls, lastListSize)
 		g.Expect(stored.Status.Ready).To(BeTrue())
-		expectReadyMatchesLegacy(g, stored)
+		wantReady := metav1.ConditionTrue
+		if machineObjects > replicas {
+			// Envtest leaves the scaled-down members waiting for their owner Machines.
+			wantReady = metav1.ConditionFalse
+		}
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, wantReady)
 		g.Expect(stored.Status.Replicas).To(Equal(int32(replicas)))
 		g.Expect(stored.Status.InfrastructureMachineKind).To(Equal("OCIMachinePoolMachine"))
 		g.Expect(v1beta1conditions.IsTrue(stored, infrav2exp.VirtualNodePoolReadyCondition)).To(BeTrue())

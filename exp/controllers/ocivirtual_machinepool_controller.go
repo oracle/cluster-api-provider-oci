@@ -178,7 +178,9 @@ func (r *OCIVirtualMachinePoolReconciler) Reconcile(ctx context.Context, req ctr
 				Reason: clusterv1.NotDeletingReason,
 			})
 		}
-		ociutil.MirrorLegacyReady(ociVirtualMachinePool)
+		if err := setPoolReadySummary(ociVirtualMachinePool, string(infrav3exp.VirtualNodePoolReadyCondition)); err != nil && reterr == nil {
+			reterr = err
+		}
 		if err := machinePoolScope.Close(ctx); err != nil && reterr == nil {
 			reterr = err
 		}
@@ -491,5 +493,6 @@ func (r *OCIVirtualMachinePoolReconciler) reconcileVirtualMachines(ctx context.C
 		v1beta1conditions.MarkFalse(machinePoolScope.OCIVirtualMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToDeleteOrphanedMachinesReason, clusterv1.ConditionSeverityWarning, "")
 		return errors.Wrap(err, "failed to delete orphaned machines")
 	}
+	clearRecoveredPoolMemberFailure(machinePoolScope.OCIVirtualMachinePool)
 	return nil
 }

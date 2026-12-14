@@ -185,7 +185,9 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				Reason: clusterv1.NotDeletingReason,
 			})
 		}
-		ociutil.MirrorLegacyReady(ociMachinePool)
+		if err := setPoolReadySummary(ociMachinePool, string(infrav3exp.InstancePoolReadyCondition), string(infrav3exp.LaunchTemplateReadyCondition)); err != nil && reterr == nil {
+			reterr = err
+		}
 		if err := machinePoolScope.Close(ctx); err != nil && reterr == nil {
 			reterr = err
 		}
@@ -583,5 +585,42 @@ func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err er
 		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToDeleteOrphanedMachinesReason, clusterv1.ConditionSeverityWarning, "")
 		return errors.Wrap(err, "failed to delete orphaned machines")
 	}
+	clearRecoveredPoolMemberFailure(machinePoolScope.OCIMachinePool)
 	return nil
+}
+
+type poolReadinessConditions interface {
+	v1beta1conditions.Setter
+	conditions.Setter
+}
+
+func setPoolReadySummary(pool poolReadinessConditions, componentTypes ...string) error {
+	if ready := v1beta1conditions.Get(pool, clusterv1.ReadyCondition); ready != nil && ready.Status == corev1.ConditionFalse && isPoolMemberFailureReason(ready.Reason) {
+		conditions.Set(pool, metav1.Condition{
+			Type:    clusterv1.ReadyCondition,
+			Status:  metav1.ConditionFalse,
+			Reason:  ready.Reason,
+			Message: ready.Message,
+		})
+		return nil
+	}
+	for _, componentType := range componentTypes {
+		if conditions.Has(pool, componentType) {
+			return conditions.SetSummaryCondition(pool, pool, clusterv1.ReadyCondition, conditions.ForConditionTypes(componentTypes))
+		}
+	}
+	return nil
+}
+
+func clearRecoveredPoolMemberFailure(pool poolReadinessConditions) {
+	if ready := v1beta1conditions.Get(pool, clusterv1.ReadyCondition); ready != nil && ready.Status == corev1.ConditionFalse && isPoolMemberFailureReason(ready.Reason) {
+		v1beta1conditions.Delete(pool, clusterv1.ReadyCondition)
+	}
+	if ready := conditions.Get(pool, clusterv1.ReadyCondition); ready != nil && ready.Status == metav1.ConditionFalse && isPoolMemberFailureReason(ready.Reason) {
+		conditions.Delete(pool, clusterv1.ReadyCondition)
+	}
+}
+
+func isPoolMemberFailureReason(reason string) bool {
+	return reason == infrav3exp.FailedToCreateNewMachinesReason || reason == infrav3exp.FailedToDeleteOrphanedMachinesReason
 }
