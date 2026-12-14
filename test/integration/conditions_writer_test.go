@@ -373,7 +373,11 @@ func TestNativePoolReadyRecoversAfterMemberWriteFailure(t *testing.T) {
 	g.Expect(members.Items).To(HaveLen(2))
 	g.Expect(c.Get(testContext, poolKey, pool)).To(Succeed())
 	g.Expect(conditions.IsTrue(pool, clusterv1.ReadyCondition)).To(BeTrue())
-	g.Expect(nativeLegacy.Get(pool, clusterv1.ReadyCondition)).To(BeNil())
+	g.Expect(nativeLegacy.IsTrue(pool, clusterv1.ReadyCondition)).To(BeTrue())
+	legacyView := &expinfrav1.OCIMachinePool{}
+	g.Expect(c.Get(testContext, poolKey, legacyView)).To(Succeed())
+	g.Expect(legacy.IsTrue(legacyView, clusterv1beta1.ReadyCondition)).To(BeTrue())
+	expectReadyMatchesLegacy(g, legacyView)
 	g.Expect(pool.Status.Ready).To(BeTrue())
 	g.Expect(pool.Status.Initialization.Provisioned).To(Equal(ptr.To(true)))
 }

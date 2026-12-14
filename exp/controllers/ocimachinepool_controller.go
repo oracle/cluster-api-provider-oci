@@ -185,9 +185,12 @@ func (r *OCIMachinePoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				Reason: clusterv1.NotDeletingReason,
 			})
 		}
-		if err := setPoolReadySummary(ociMachinePool, string(infrav3exp.InstancePoolReadyCondition), string(infrav3exp.LaunchTemplateReadyCondition)); err != nil && reterr == nil {
-			reterr = err
+		if !hasNativePoolMemberFailure(ociMachinePool) {
+			if err := setPoolReadySummary(ociMachinePool, string(infrav3exp.InstancePoolReadyCondition), string(infrav3exp.LaunchTemplateReadyCondition)); err != nil && reterr == nil {
+				reterr = err
+			}
 		}
+		ociutil.MirrorModernReady(ociMachinePool)
 		if err := machinePoolScope.Close(ctx); err != nil && reterr == nil {
 			reterr = err
 		}
@@ -576,13 +579,21 @@ func (r *OCIMachinePoolReconciler) reconcileMachines(ctx context.Context, err er
 	err = cloudutil.CreateMachinePoolMachinesIfNotExists(ctx, params)
 	if err != nil {
 		r.Recorder.Event(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "FailedToCreateNewMachines", err.Error())
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToCreateNewMachinesReason, clusterv1.ConditionSeverityWarning, "")
+		conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+			Type:   clusterv1.ReadyCondition,
+			Status: metav1.ConditionFalse,
+			Reason: infrav3exp.FailedToCreateNewMachinesReason,
+		})
 		return errors.Wrap(err, "failed to create missing machines")
 	}
 
 	err = cloudutil.DeleteOrphanedMachinePoolMachines(ctx, params)
 	if err != nil {
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, clusterv1.ReadyCondition, infrav3exp.FailedToDeleteOrphanedMachinesReason, clusterv1.ConditionSeverityWarning, "")
+		conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
+			Type:   clusterv1.ReadyCondition,
+			Status: metav1.ConditionFalse,
+			Reason: infrav3exp.FailedToDeleteOrphanedMachinesReason,
+		})
 		return errors.Wrap(err, "failed to delete orphaned machines")
 	}
 	clearRecoveredPoolMemberFailure(machinePoolScope.OCIMachinePool)
@@ -616,9 +627,14 @@ func clearRecoveredPoolMemberFailure(pool poolReadinessConditions) {
 	if ready := v1beta1conditions.Get(pool, clusterv1.ReadyCondition); ready != nil && ready.Status == corev1.ConditionFalse && isPoolMemberFailureReason(ready.Reason) {
 		v1beta1conditions.Delete(pool, clusterv1.ReadyCondition)
 	}
-	if ready := conditions.Get(pool, clusterv1.ReadyCondition); ready != nil && ready.Status == metav1.ConditionFalse && isPoolMemberFailureReason(ready.Reason) {
+	if hasNativePoolMemberFailure(pool) {
 		conditions.Delete(pool, clusterv1.ReadyCondition)
 	}
+}
+
+func hasNativePoolMemberFailure(pool conditions.Getter) bool {
+	ready := conditions.Get(pool, clusterv1.ReadyCondition)
+	return ready != nil && ready.Status == metav1.ConditionFalse && isPoolMemberFailureReason(ready.Reason)
 }
 
 func isPoolMemberFailureReason(reason string) bool {

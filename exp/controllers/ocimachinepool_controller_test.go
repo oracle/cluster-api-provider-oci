@@ -153,12 +153,17 @@ func TestInstancePoolResizeReadiness(t *testing.T) {
 			stored := &infrav3exp.OCIMachinePool{}
 			g.Expect(live.Get(ctx, key, stored)).To(Succeed())
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(conditions.Get(stored, clusterv1.ReadyCondition)).To(HaveField("Status", tc.wantInstanceReady))
+			modernReady := conditions.Get(stored, clusterv1.ReadyCondition)
+			g.Expect(modernReady).To(HaveField("Status", tc.wantInstanceReady))
+			legacyReady := v1beta1conditions.Get(stored, clusterv1.ReadyCondition)
+			g.Expect(legacyReady).To(HaveField("Status", corev1.ConditionStatus(tc.wantInstanceReady)))
+			g.Expect(legacyReady.Reason).To(Equal(modernReady.Reason))
 			g.Expect(v1beta1conditions.Get(stored, infrav3exp.InstancePoolReadyCondition)).
 				To(HaveField("Status", corev1.ConditionStatus(tc.wantInstanceReady)))
 			g.Expect(conditions.Get(stored, string(infrav3exp.InstancePoolReadyCondition))).To(HaveField("Status", tc.wantInstanceReady))
 			g.Expect(result.RequeueAfter).To(Equal(tc.wantRequeueAfter))
 			g.Expect(stored.Status.Ready).To(BeTrue())
+			g.Expect(stored.Status.Initialization.Provisioned).To(Equal(common.Bool(true)))
 		})
 	}
 }

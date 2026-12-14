@@ -310,6 +310,7 @@ func waitForInstanceMachinePool(t *testing.T, key client.ObjectKey, replicas, ma
 			wantReady = metav1.ConditionFalse
 		}
 		expectModernHealth(g, stored, clusterv1.ReadyCondition, wantReady)
+		expectReadyMatchesLegacy(g, stored)
 		g.Expect(stored.Status.Replicas).To(Equal(int32(statusReplicas)))
 		g.Expect(stored.Status.InfrastructureMachineKind).To(Equal("OCIMachinePoolMachine"))
 		g.Expect(v1beta1conditions.IsTrue(stored, infrav2exp.InstancePoolReadyCondition)).To(BeTrue())

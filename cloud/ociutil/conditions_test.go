@@ -95,3 +95,32 @@ func TestMirrorLegacyReady(t *testing.T) {
 	g.Expect(conditions.Get(cluster, clusterv1.ReadyCondition)).To(BeNil())
 	g.Expect(conditions.IsTrue(cluster, clusterv1.DeletingCondition)).To(BeTrue())
 }
+
+func TestMirrorModernReady(t *testing.T) {
+	g := NewWithT(t)
+	cluster := &infrav1.OCICluster{}
+	v1beta1conditions.MarkTrue(cluster, "OtherReady")
+	ociutil.MirrorModernReady(cluster)
+	g.Expect(v1beta1conditions.Get(cluster, clusterv1.ReadyCondition)).To(BeNil())
+
+	conditions.Set(cluster, metav1.Condition{
+		Type:    clusterv1.ReadyCondition,
+		Status:  metav1.ConditionFalse,
+		Reason:  strings.Repeat("A", 257),
+		Message: strings.Repeat("界", 10241),
+	})
+	ociutil.MirrorModernReady(cluster)
+	ready := v1beta1conditions.Get(cluster, clusterv1.ReadyCondition)
+	g.Expect(ready).To(HaveField("Status", corev1.ConditionFalse))
+	g.Expect(ready.Reason).To(Equal(clusterv1.NotReadyReason))
+	g.Expect(ready.Severity).To(Equal(clusterv1.ConditionSeverityWarning))
+	g.Expect(ready.Message).To(Equal(strings.Repeat("界", 10240)))
+	g.Expect(v1beta1conditions.IsTrue(cluster, "OtherReady")).To(BeTrue())
+
+	conditions.Set(cluster, metav1.Condition{
+		Type: clusterv1.ReadyCondition, Status: metav1.ConditionTrue, Reason: clusterv1.ReadyReason,
+	})
+	ociutil.MirrorModernReady(cluster)
+	g.Expect(v1beta1conditions.IsTrue(cluster, clusterv1.ReadyCondition)).To(BeTrue())
+	g.Expect(v1beta1conditions.Get(cluster, clusterv1.ReadyCondition).Severity).To(BeEmpty())
+}

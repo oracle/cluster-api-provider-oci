@@ -18,7 +18,9 @@ package ociutil
 
 import (
 	"regexp"
+	"unicode/utf8"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/conditions"
@@ -29,6 +31,11 @@ import (
 const maxConditionReasonLength = 1024
 
 var conditionReasonPattern = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
+
+const (
+	maxLegacyConditionReasonLength  = 256
+	maxLegacyConditionMessageLength = 10240
+)
 
 // MirrorLegacyReady publishes the existing Ready result in the modern condition list.
 func MirrorLegacyReady(object interface {
@@ -60,4 +67,37 @@ func MirrorLegacyReady(object interface {
 		Message:            ready.Message,
 		LastTransitionTime: ready.LastTransitionTime,
 	})
+}
+
+// MirrorModernReady publishes an observed native Ready result for legacy readers.
+func MirrorModernReady(object interface {
+	conditions.Getter
+	v1beta1conditions.Setter
+}) {
+	ready := conditions.Get(object, clusterv1.ReadyCondition)
+	if ready == nil {
+		return
+	}
+	legacy := &clusterv1.Condition{
+		Type:               clusterv1.ReadyCondition,
+		Status:             corev1.ConditionStatus(ready.Status),
+		Reason:             ready.Reason,
+		Message:            ready.Message,
+		LastTransitionTime: ready.LastTransitionTime,
+	}
+	fallbackReason := clusterv1.ReadyUnknownReason
+	switch ready.Status {
+	case metav1.ConditionTrue:
+		fallbackReason = clusterv1.ReadyReason
+	case metav1.ConditionFalse:
+		fallbackReason = clusterv1.NotReadyReason
+		legacy.Severity = clusterv1.ConditionSeverityWarning
+	}
+	if legacy.Reason == "" || len(legacy.Reason) > maxLegacyConditionReasonLength {
+		legacy.Reason = fallbackReason
+	}
+	if utf8.RuneCountInString(legacy.Message) > maxLegacyConditionMessageLength {
+		legacy.Message = string([]rune(legacy.Message)[:maxLegacyConditionMessageLength])
+	}
+	v1beta1conditions.SetWithCustomLastTransitionTime(object, legacy)
 }
