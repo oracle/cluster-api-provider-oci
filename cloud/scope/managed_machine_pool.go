@@ -109,7 +109,9 @@ func NewManagedMachinePoolScope(params ManagedMachinePoolScopeParams) (*ManagedM
 
 // PatchObject persists the cluster configuration and status.
 func (m *ManagedMachinePoolScope) PatchObject(ctx context.Context) error {
-	return m.patchHelper.Patch(ctx, m.OCIManagedMachinePool)
+	return m.patchHelper.Patch(ctx, m.OCIManagedMachinePool, v1beta1patch.WithOwnedV1Beta2Conditions{
+		Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrav2exp.NodePoolReadyCondition)},
+	})
 }
 
 // Close closes the current scope persisting the cluster configuration and status.

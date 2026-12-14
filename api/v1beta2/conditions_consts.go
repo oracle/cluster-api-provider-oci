@@ -108,6 +108,8 @@ const (
 	ControlPlaneProvisionFailedReason = "ControlPlaneProvisionFailed"
 	// ControlPlaneNotReadyReason used when the control plane is in a pending state.
 	ControlPlaneNotReadyReason = "ControlPlaneNotReady"
+	// ControlPlaneNotInitializedReason indicates that the managed endpoint or kubeconfig is not ready.
+	ControlPlaneNotInitializedReason = "NotInitialized"
 	// ControlPlaneDeletionInProgress Control Plane deletion is in progress state.
 	ControlPlaneDeletionInProgress = "ControlPlaneDeletionInProgress"
 	// ControlPlaneNotFoundReason used when the control plane couldn't be retrieved.
