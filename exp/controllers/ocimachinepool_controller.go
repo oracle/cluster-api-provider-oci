@@ -357,11 +357,18 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 		return ctrl.Result{}, err
 	}
 
-	// get or create the InstanceConfiguration
-	// https://docs.oracle.com/en-us/iaas/api/#/en/iaas/20160918/InstanceConfiguration/
-	if err := machinePoolScope.ReconcileInstanceConfiguration(ctx, instancePool); err != nil {
-		r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "FailedLaunchTemplateReconcile", "Failed to reconcile launch template: %v", err)
-		return ctrl.Result{}, err
+	// ReconcileInstanceConfiguration patches the template ID before cleaning up old templates.
+	templateErr := machinePoolScope.ReconcileInstanceConfiguration(ctx, instancePool)
+	// Record readiness after those patches so a status error cannot interrupt template cleanup.
+	if instancePool != nil {
+		state := instancePool.LifecycleState
+		if templateErr == nil || (state != "" && state != core.InstancePoolLifecycleStateRunning) {
+			setObservedInstancePoolReadiness(machinePoolScope.OCIMachinePool, state)
+		}
+	}
+	if templateErr != nil {
+		r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "FailedLaunchTemplateReconcile", "Failed to reconcile launch template: %v", templateErr)
+		return ctrl.Result{}, templateErr
 	}
 
 	// set the LaunchTemplateReady condition
@@ -384,6 +391,7 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 			})
 			return ctrl.Result{}, err
 		}
+		setObservedInstancePoolReadiness(machinePoolScope.OCIMachinePool, instancePool.LifecycleState)
 		r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeNormal, "InstancePoolCreated", "Created new Instance Pool: %s", machinePoolScope.OCIMachinePool.GetName())
 	}
 
@@ -394,21 +402,9 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 	switch instancePool.LifecycleState {
 	case core.InstancePoolLifecycleStateProvisioning, core.InstancePoolLifecycleStateStarting:
 		machinePoolScope.Info("Instance Pool is pending")
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolNotReadyReason, clusterv1beta1.ConditionSeverityInfo, "")
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
-			Status: metav1.ConditionFalse,
-			Reason: infrav2exp.InstancePoolNotReadyReason,
-		})
 		return reconcile.Result{RequeueAfter: 10 * time.Second}, nil
 	case core.InstancePoolLifecycleStateScaling:
 		machinePoolScope.Info("Instance Pool is scaling")
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolNotReadyReason, clusterv1beta1.ConditionSeverityInfo, "")
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
-			Status: metav1.ConditionFalse,
-			Reason: infrav2exp.InstancePoolNotReadyReason,
-		})
 		return reconcile.Result{RequeueAfter: 10 * time.Second}, nil
 	case core.InstancePoolLifecycleStateRunning:
 		machinePoolScope.Info("Instance pool is active")
@@ -416,12 +412,6 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 		// record the event only when pool goes from not ready to ready state
 		r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeNormal, "InstancePoolReady",
 			"Instance pool is in ready state")
-		v1beta1conditions.MarkTrue(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition)
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
-			Status: metav1.ConditionTrue,
-			Reason: clusterv1.ReadyReason,
-		})
 
 		machines, err := machinePoolScope.SetListandSetMachinePoolInstances(ctx)
 		if err != nil {
@@ -453,6 +443,10 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 			machinePoolScope.Error(err, "error updating OCIMachinePool")
 			return ctrl.Result{}, err
 		}
+		// A resize can return a newer state than the first lookup.
+		if state := instancePool.LifecycleState; state != "" && state != core.InstancePoolLifecycleStateRunning {
+			setObservedInstancePoolReadiness(machinePoolScope.OCIMachinePool, state)
+		}
 		err = machinePoolScope.CleanupInstanceConfiguration(ctx, instancePool)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -460,12 +454,6 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 		machinePoolScope.SetReplicaCount(int32(len(providerIDList)))
 		machinePoolScope.SetReady()
 	default:
-		v1beta1conditions.MarkFalse(machinePoolScope.OCIMachinePool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolProvisionFailedReason, clusterv1beta1.ConditionSeverityError, "")
-		v1beta2conditions.Set(machinePoolScope.OCIMachinePool, metav1.Condition{
-			Type:   string(infrav2exp.InstancePoolReadyCondition),
-			Status: metav1.ConditionFalse,
-			Reason: infrav2exp.InstancePoolProvisionFailedReason,
-		})
 		machinePoolScope.SetFailureReason(cloudutil.CreateError)
 		machinePoolScope.SetFailureMessage(errors.Errorf("Instance Pool status %q is unexpected", instancePool.LifecycleState))
 		r.Recorder.Eventf(machinePoolScope.OCIMachinePool, corev1.EventTypeWarning, "ReconcileError",
@@ -475,6 +463,32 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 	// we reconcile every 5 minutes in case any reconciliation have happened behind the scenes by Instancepool service on
 	// the instance pool(removing unhealthy nodes etc) which has to be percolated to machinepool machines
 	return reconcile.Result{RequeueAfter: 300 * time.Second}, nil
+}
+
+func setObservedInstancePoolReadiness(pool *infrav2exp.OCIMachinePool, state core.InstancePoolLifecycleStateEnum) {
+	switch state {
+	case core.InstancePoolLifecycleStateRunning:
+		v1beta1conditions.MarkTrue(pool, infrav2exp.InstancePoolReadyCondition)
+		v1beta2conditions.Set(pool, metav1.Condition{
+			Type:   string(infrav2exp.InstancePoolReadyCondition),
+			Status: metav1.ConditionTrue,
+			Reason: clusterv1.ReadyReason,
+		})
+	case core.InstancePoolLifecycleStateProvisioning, core.InstancePoolLifecycleStateStarting, core.InstancePoolLifecycleStateScaling:
+		v1beta1conditions.MarkFalse(pool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolNotReadyReason, clusterv1beta1.ConditionSeverityInfo, "")
+		v1beta2conditions.Set(pool, metav1.Condition{
+			Type:   string(infrav2exp.InstancePoolReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: infrav2exp.InstancePoolNotReadyReason,
+		})
+	default:
+		v1beta1conditions.MarkFalse(pool, infrav2exp.InstancePoolReadyCondition, infrav2exp.InstancePoolProvisionFailedReason, clusterv1beta1.ConditionSeverityError, "")
+		v1beta2conditions.Set(pool, metav1.Condition{
+			Type:   string(infrav2exp.InstancePoolReadyCondition),
+			Status: metav1.ConditionFalse,
+			Reason: infrav2exp.InstancePoolProvisionFailedReason,
+		})
+	}
 }
 
 func (r *OCIMachinePoolReconciler) reconcileDelete(ctx context.Context, machinePoolScope *scope.MachinePoolScope) (_ ctrl.Result, reterr error) {
