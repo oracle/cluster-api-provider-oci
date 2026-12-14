@@ -56,41 +56,9 @@ func bridgeFuzzers() []interface{} {
 				(*obj)["valid-empty-domain"] = value
 			}
 		},
-		func(obj *OCIClusterStatus, c randfill.Continue) {
-			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIClusterV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &ResourceInitializationStatus{}
-			}
-		},
-		func(obj *OCIManagedClusterStatus, c randfill.Continue) {
-			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIManagedClusterV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &ResourceInitializationStatus{}
-			}
-		},
-		func(obj *OCIMachineStatus, c randfill.Continue) {
-			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIMachineV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &ResourceInitializationStatus{}
-			}
-		},
 		func(obj *OCIManagedControlPlaneStatus, c randfill.Continue) {
 			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIManagedControlPlaneV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &ControlPlaneInitializationStatus{}
-			}
+			obj.Ready = obj.Initialized
 		},
 	}
 }

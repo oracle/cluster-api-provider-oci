@@ -35,8 +35,7 @@ type snapshot struct {
 	Status            map[string]any `json:"status,omitempty"`
 }
 
-// MarshalSnapshot replaces any incoming conversion annotation with the fields
-// the destination cannot round-trip. Fully representable objects need no backup.
+// MarshalSnapshot replaces the conversion annotation with the selected spec and status fields.
 func MarshalSnapshot(to metav1.Object, spec, status map[string]any) error {
 	delete(to.GetAnnotations(), utilconversion.DataAnnotation)
 	if len(spec) > 0 || len(status) > 0 {
@@ -79,13 +78,28 @@ func ValidateAnnotations(to metav1.Object) error {
 }
 
 // Initialization seeds a milestone from an authoritative legacy readiness value.
-// A present typed bridge takes precedence over this fallback.
 func Initialization(legacyReady bool) *bool {
 	if !legacyReady {
 		return nil
 	}
 	initialized := true
 	return &initialized
+}
+
+// AddInitializationSnapshot records each explicit milestone. RestoreInitialization
+// decides whether the snapshot applies when a legacy client writes the object back.
+func AddInitializationSnapshot(status map[string]any, field string, milestone *bool) {
+	if milestone != nil {
+		status["initialization"] = map[string]bool{field: *milestone}
+	}
+}
+
+// RestoreInitialization restores data that the legacy boolean did not carry.
+// Parent pools can retain completed provisioning while legacy readiness is false.
+func RestoreInitialization(milestone **bool, saved *bool, parentPool bool) {
+	if *milestone == nil && saved != nil && (parentPool || !*saved) {
+		*milestone = CloneBool(saved)
+	}
 }
 
 // CloneBool prevents conversions from sharing mutable initialization state.

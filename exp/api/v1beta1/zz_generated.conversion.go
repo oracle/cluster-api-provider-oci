@@ -878,7 +878,7 @@ func Convert_v1beta3_OCIMachinePoolMachineSpec_To_v1beta1_OCIMachinePoolMachineS
 }
 
 func autoConvert_v1beta1_OCIMachinePoolMachineStatus_To_v1beta3_OCIMachinePoolMachineStatus(in *OCIMachinePoolMachineStatus, out *v1beta3.OCIMachinePoolMachineStatus, s conversion.Scope) error {
-	out.Ready = in.Ready
+	// WARNING: in.Ready requires manual conversion: does not exist in peer-type
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]metav1.Condition, len(*in))
@@ -895,7 +895,6 @@ func autoConvert_v1beta1_OCIMachinePoolMachineStatus_To_v1beta3_OCIMachinePoolMa
 }
 
 func autoConvert_v1beta3_OCIMachinePoolMachineStatus_To_v1beta1_OCIMachinePoolMachineStatus(in *v1beta3.OCIMachinePoolMachineStatus, out *OCIMachinePoolMachineStatus, s conversion.Scope) error {
-	out.Ready = in.Ready
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make(corev1beta1.Conditions, len(*in))

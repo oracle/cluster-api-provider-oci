@@ -90,8 +90,6 @@ type OCIClusterStatus struct {
 	// +listMapKey=name
 	FailureDomains []clusterv1.FailureDomain `json:"failureDomains,omitempty"`
 
-	// +optional
-	Ready bool `json:"ready"`
 	// NetworkSpec encapsulates all things related to OCI network.
 	// +optional
 	// +listType=map

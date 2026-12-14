@@ -637,7 +637,7 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 						MachineType:  infrav3exp.SelfManaged,
 					},
 					Status: infrav3exp.OCIMachinePoolMachineStatus{
-						Ready: true,
+						Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(true)},
 					},
 				},
 			},
@@ -669,7 +669,7 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 			validate: func(g *WithT, t *test) {
 				stored := &infrav3exp.OCIMachinePoolMachine{}
 				g.Expect(t.client.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test"}, stored)).To(Succeed())
-				g.Expect(stored.Status.Ready).To(BeTrue())
+				g.Expect(stored.Status.Initialization.Provisioned).To(Equal(common.Bool(true)))
 				g.Expect(stored.Status.Conditions).NotTo(BeNil())
 			},
 		},
@@ -739,7 +739,7 @@ func TestPoolMemberSkipsNewReadinessWhenPausedOrDeleting(t *testing.T) {
 				InfraMachinePoolKind: "OCIMachinePool",
 				InfraMachinePoolUID:  "pool-uid",
 				SpecInfraMachines: []infrav3exp.OCIMachinePoolMachine{
-					{Spec: member.Spec, Status: infrav3exp.OCIMachinePoolMachineStatus{Ready: true}},
+					{Spec: member.Spec, Status: infrav3exp.OCIMachinePoolMachineStatus{Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(true)}}},
 					{Spec: infrav3exp.OCIMachinePoolMachineSpec{OCID: siblingID}},
 				},
 			}
@@ -747,7 +747,6 @@ func TestPoolMemberSkipsNewReadinessWhenPausedOrDeleting(t *testing.T) {
 			g.Expect(CreateMachinePoolMachinesIfNotExists(ctx, params)).To(Succeed())
 			current := &infrav3exp.OCIMachinePoolMachine{}
 			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(member), current)).To(Succeed())
-			g.Expect(current.Status.Ready).To(BeTrue())
 			g.Expect(current.Status.Initialization.Provisioned).To(BeNil())
 			g.Expect(conditions.Get(current, clusterv1.ReadyCondition)).To(HaveField("Status", metav1.ConditionFalse))
 			list := &infrav3exp.OCIMachinePoolMachineList{}

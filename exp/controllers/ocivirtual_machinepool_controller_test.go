@@ -166,7 +166,7 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 				ID: common.String("cluster-id"),
 			},
 			Status: infrastructurev1beta3.OCIManagedControlPlaneStatus{
-				Ready: true,
+				Initialization: infrastructurev1beta3.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: common.Bool(true)},
 			},
 		}
 		ms, err = scope.NewVirtualMachinePoolScope(scope.VirtualMachinePoolScopeParams{
@@ -207,7 +207,7 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 			name: name,
 			testSpecificSetup: func(_ *test, poolScope *scope.VirtualMachinePoolScope, _ *mock_containerengine.MockClient) {
 				poolScope.Cluster.Status.Initialization.InfrastructureProvisioned = common.Bool(infrastructureProvisioned)
-				poolScope.OCIManagedControlPlane.Status.Ready = controlPlaneReady
+				poolScope.OCIManagedControlPlane.Status.Initialization.ControlPlaneInitialized = common.Bool(controlPlaneReady)
 				pool := poolScope.OCIVirtualMachinePool
 				pool.Status.Ready = true
 				v1beta1conditions.MarkTrue(pool, infrav3exp.VirtualNodePoolReadyCondition)
@@ -619,7 +619,7 @@ func TestVMPDeletionFunction(t *testing.T) {
 				ID: common.String("cluster-id"),
 			},
 			Status: infrastructurev1beta3.OCIManagedControlPlaneStatus{
-				Ready: true,
+				Initialization: infrastructurev1beta3.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: common.Bool(true)},
 			},
 		}
 		ms, err = scope.NewVirtualMachinePoolScope(scope.VirtualMachinePoolScopeParams{

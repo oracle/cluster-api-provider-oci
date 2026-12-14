@@ -105,8 +105,6 @@ func NewMachineScope(params MachineScopeParams) (*MachineScope, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to init patch helper")
 	}
-	status := &params.OCIMachine.Status
-	status.Initialization.Provisioned = PreserveInitialization(status.Initialization.Provisioned, status.Ready)
 
 	return &MachineScope{
 		Logger:                    params.Logger,
@@ -723,20 +721,9 @@ func (m *MachineScope) GetInstanceId() *string {
 	return m.OCIMachine.Spec.InstanceId
 }
 
-// SetReady sets the OCIMachine Ready Status.
+// SetReady records that OCIMachine provisioning has completed.
 func (m *MachineScope) SetReady() {
-	m.OCIMachine.Status.Ready = true
 	m.OCIMachine.Status.Initialization.Provisioned = k8sptr.To(true)
-}
-
-// SetNotReady sets the OCIMachine Ready Status to false.
-func (m *MachineScope) SetNotReady() {
-	m.OCIMachine.Status.Ready = false
-}
-
-// IsReady returns the ready status of the machine.
-func (m *MachineScope) IsReady() bool {
-	return m.OCIMachine.Status.Ready
 }
 
 // SetFailureMessage sets the OCIMachine status error message.

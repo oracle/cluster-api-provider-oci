@@ -21,16 +21,13 @@ import (
 	preserve "github.com/oracle/cluster-api-provider-oci/internal/conversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/conversion"
+	"k8s.io/utils/ptr"
 	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
 )
 
 func Convert_v1beta1_OCIClusterStatus_To_v1beta3_OCIClusterStatus(in *OCIClusterStatus, out *v1beta3.OCIClusterStatus, s conversion.Scope) error {
 	*out = v1beta3.OCIClusterStatus{}
-	out.Ready = in.Ready
 	out.Initialization.Provisioned = preserve.Initialization(in.Ready)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.Provisioned = preserve.CloneBool(in.V1Beta2.Initialization.Provisioned)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -44,7 +41,7 @@ func Convert_v1beta1_OCIClusterStatus_To_v1beta3_OCIClusterStatus(in *OCICluster
 
 func Convert_v1beta3_OCIClusterStatus_To_v1beta1_OCIClusterStatus(in *v1beta3.OCIClusterStatus, out *OCIClusterStatus, s conversion.Scope) error {
 	*out = OCIClusterStatus{}
-	out.Ready = in.Ready
+	out.Ready = ptr.Deref(in.Initialization.Provisioned, false)
 	if in.Conditions != nil {
 		out.V1Beta2 = &OCIClusterV1Beta2Status{Conditions: preserve.CloneSlice(in.Conditions)}
 	}
@@ -56,20 +53,12 @@ func Convert_v1beta3_OCIClusterStatus_To_v1beta1_OCIClusterStatus(in *v1beta3.OC
 	if in.Deprecated != nil && in.Deprecated.V1Beta1 != nil {
 		out.Conditions = preserve.LegacyConditionsToV1Beta1(in.Deprecated.V1Beta1.Conditions)
 	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIClusterV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &ResourceInitializationStatus{Provisioned: preserve.CloneBool(in.Initialization.Provisioned)}
 	return nil
 }
 
 func Convert_v1beta1_OCIManagedClusterStatus_To_v1beta3_OCIManagedClusterStatus(in *OCIManagedClusterStatus, out *v1beta3.OCIManagedClusterStatus, s conversion.Scope) error {
 	*out = v1beta3.OCIManagedClusterStatus{}
-	out.Ready = in.Ready
 	out.Initialization.Provisioned = preserve.Initialization(in.Ready)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.Provisioned = preserve.CloneBool(in.V1Beta2.Initialization.Provisioned)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -83,7 +72,7 @@ func Convert_v1beta1_OCIManagedClusterStatus_To_v1beta3_OCIManagedClusterStatus(
 
 func Convert_v1beta3_OCIManagedClusterStatus_To_v1beta1_OCIManagedClusterStatus(in *v1beta3.OCIManagedClusterStatus, out *OCIManagedClusterStatus, s conversion.Scope) error {
 	*out = OCIManagedClusterStatus{}
-	out.Ready = in.Ready
+	out.Ready = ptr.Deref(in.Initialization.Provisioned, false)
 	if in.Conditions != nil {
 		out.V1Beta2 = &OCIManagedClusterV1Beta2Status{Conditions: preserve.CloneSlice(in.Conditions)}
 	}
@@ -95,16 +84,11 @@ func Convert_v1beta3_OCIManagedClusterStatus_To_v1beta1_OCIManagedClusterStatus(
 	if in.Deprecated != nil && in.Deprecated.V1Beta1 != nil {
 		out.Conditions = preserve.LegacyConditionsToV1Beta1(in.Deprecated.V1Beta1.Conditions)
 	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIManagedClusterV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &ResourceInitializationStatus{Provisioned: preserve.CloneBool(in.Initialization.Provisioned)}
 	return nil
 }
 
 func Convert_v1beta1_OCIMachineStatus_To_v1beta3_OCIMachineStatus(in *OCIMachineStatus, out *v1beta3.OCIMachineStatus, s conversion.Scope) error {
 	*out = v1beta3.OCIMachineStatus{}
-	out.Ready = in.Ready
 	out.Addresses = preserve.CloneSlice(in.Addresses)
 	out.FailureReason = in.FailureReason
 	out.FailureMessage = in.FailureMessage
@@ -112,9 +96,6 @@ func Convert_v1beta1_OCIMachineStatus_To_v1beta3_OCIMachineStatus(in *OCIMachine
 	out.CreateBackendWorkRequestId = in.CreateBackendWorkRequestId
 	out.DeleteBackendWorkRequestId = in.DeleteBackendWorkRequestId
 	out.Initialization.Provisioned = preserve.Initialization(in.Ready)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.Provisioned = preserve.CloneBool(in.V1Beta2.Initialization.Provisioned)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -127,7 +108,7 @@ func Convert_v1beta1_OCIMachineStatus_To_v1beta3_OCIMachineStatus(in *OCIMachine
 
 func Convert_v1beta3_OCIMachineStatus_To_v1beta1_OCIMachineStatus(in *v1beta3.OCIMachineStatus, out *OCIMachineStatus, s conversion.Scope) error {
 	*out = OCIMachineStatus{}
-	out.Ready = in.Ready
+	out.Ready = ptr.Deref(in.Initialization.Provisioned, false)
 	out.Addresses = preserve.CloneSlice(in.Addresses)
 	out.FailureReason = in.FailureReason
 	out.FailureMessage = in.FailureMessage
@@ -140,32 +121,13 @@ func Convert_v1beta3_OCIMachineStatus_To_v1beta1_OCIMachineStatus(in *v1beta3.OC
 	if in.Deprecated != nil && in.Deprecated.V1Beta1 != nil {
 		out.Conditions = preserve.LegacyConditionsToV1Beta1(in.Deprecated.V1Beta1.Conditions)
 	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIMachineV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &ResourceInitializationStatus{Provisioned: preserve.CloneBool(in.Initialization.Provisioned)}
 	return nil
 }
 
 func Convert_v1beta1_OCIManagedControlPlaneStatus_To_v1beta3_OCIManagedControlPlaneStatus(in *OCIManagedControlPlaneStatus, out *v1beta3.OCIManagedControlPlaneStatus, s conversion.Scope) error {
 	*out = v1beta3.OCIManagedControlPlaneStatus{}
-	out.Ready = in.Ready
 	out.Version = in.Version
-	if in.V1Beta2 != nil && in.V1Beta2.AddonStatus != nil {
-		out.AddonStatus = make(map[string]v1beta3.AddonStatus, len(in.V1Beta2.AddonStatus))
-		for name, value := range in.V1Beta2.AddonStatus {
-			var converted v1beta3.AddonStatus
-			if err := Convert_v1beta1_AddonStatus_To_v1beta3_AddonStatus(&value, &converted, s); err != nil {
-				return err
-			}
-			out.AddonStatus[name] = converted
-		}
-	}
-	out.Initialized = in.Initialized
 	out.Initialization.ControlPlaneInitialized = preserve.Initialization(in.Initialized)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.ControlPlaneInitialized = preserve.CloneBool(in.V1Beta2.Initialization.ControlPlaneInitialized)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -178,28 +140,14 @@ func Convert_v1beta1_OCIManagedControlPlaneStatus_To_v1beta3_OCIManagedControlPl
 
 func Convert_v1beta3_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus(in *v1beta3.OCIManagedControlPlaneStatus, out *OCIManagedControlPlaneStatus, s conversion.Scope) error {
 	*out = OCIManagedControlPlaneStatus{}
-	out.Ready = in.Ready
+	out.Ready = ptr.Deref(in.Initialization.ControlPlaneInitialized, false)
 	out.Version = in.Version
-	out.Initialized = in.Initialized
+	out.Initialized = out.Ready
 	if in.Conditions != nil {
 		out.V1Beta2 = &OCIManagedControlPlaneV1Beta2Status{Conditions: preserve.CloneSlice(in.Conditions)}
 	}
 	if in.Deprecated != nil && in.Deprecated.V1Beta1 != nil {
 		out.Conditions = preserve.LegacyConditionsToV1Beta1(in.Deprecated.V1Beta1.Conditions)
-	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIManagedControlPlaneV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &ControlPlaneInitializationStatus{ControlPlaneInitialized: preserve.CloneBool(in.Initialization.ControlPlaneInitialized)}
-	if in.AddonStatus != nil {
-		out.V1Beta2.AddonStatus = make(map[string]AddonStatus, len(in.AddonStatus))
-		for name, value := range in.AddonStatus {
-			var converted AddonStatus
-			if err := Convert_v1beta3_AddonStatus_To_v1beta1_AddonStatus(&value, &converted, s); err != nil {
-				return err
-			}
-			out.V1Beta2.AddonStatus[name] = converted
-		}
 	}
 	return nil
 }
@@ -218,6 +166,7 @@ func Convert_v1beta1_OCICluster_To_v1beta3_OCICluster(in *OCICluster, out *v1bet
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.Provisioned, restored.Status.Initialization.Provisioned, false)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIClusterDeprecatedStatus{}
@@ -249,6 +198,7 @@ func Convert_v1beta3_OCICluster_To_v1beta1_OCICluster(in *v1beta3.OCICluster, ou
 	out.Status.AvailabilityDomains = ad
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, in.Status.FailureDomains)
+	preserve.AddInitializationSnapshot(status, "provisioned", in.Status.Initialization.Provisioned)
 	spec := clusterSpecSnapshot(&in.Spec.NetworkSpec, "clientOverrides", in.Spec.ClientOverrides)
 	return preserve.MarshalSnapshot(out, spec, status)
 }
@@ -267,6 +217,7 @@ func Convert_v1beta1_OCIManagedCluster_To_v1beta3_OCIManagedCluster(in *OCIManag
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.Provisioned, restored.Status.Initialization.Provisioned, false)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIManagedClusterDeprecatedStatus{}
@@ -298,6 +249,7 @@ func Convert_v1beta3_OCIManagedCluster_To_v1beta1_OCIManagedCluster(in *v1beta3.
 	out.Status.AvailabilityDomains = ad
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, in.Status.FailureDomains)
+	preserve.AddInitializationSnapshot(status, "provisioned", in.Status.Initialization.Provisioned)
 	spec := clusterSpecSnapshot(&in.Spec.NetworkSpec, "hostUrl", in.Spec.ClientOverrides)
 	return preserve.MarshalSnapshot(out, spec, status)
 }
@@ -311,6 +263,7 @@ func Convert_v1beta1_OCIMachine_To_v1beta3_OCIMachine(in *OCIMachine, out *v1bet
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.Provisioned, restored.Status.Initialization.Provisioned, false)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIMachineDeprecatedStatus{}
@@ -329,6 +282,7 @@ func Convert_v1beta3_OCIMachine_To_v1beta1_OCIMachine(in *v1beta3.OCIMachine, ou
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	preserve.AddInitializationSnapshot(status, "provisioned", in.Status.Initialization.Provisioned)
 	return preserve.MarshalSnapshot(out, nil, status)
 }
 
@@ -341,6 +295,7 @@ func Convert_v1beta1_OCIManagedControlPlane_To_v1beta3_OCIManagedControlPlane(in
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.ControlPlaneInitialized, restored.Status.Initialization.ControlPlaneInitialized, false)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIManagedControlPlaneDeprecatedStatus{}
@@ -353,10 +308,7 @@ func Convert_v1beta1_OCIManagedControlPlane_To_v1beta3_OCIManagedControlPlane(in
 	out.Spec.Addons = restored.Spec.Addons
 	out.Spec.ClusterOption.OpenIdConnectDiscovery = restored.Spec.ClusterOption.OpenIdConnectDiscovery
 	out.Spec.ClusterOption.OpenIdConnectTokenAuthenticationConfig = restored.Spec.ClusterOption.OpenIdConnectTokenAuthenticationConfig
-	// A legacy status writer can omit the typed map. Explicit replacements win.
-	if out.Status.AddonStatus == nil {
-		out.Status.AddonStatus = restored.Status.AddonStatus
-	}
+	out.Status.AddonStatus = restored.Status.AddonStatus
 	return nil
 }
 
@@ -365,13 +317,9 @@ func Convert_v1beta3_OCIManagedControlPlane_To_v1beta1_OCIManagedControlPlane(in
 		return err
 	}
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
-	// A persisted control plane with no observations must project {}. On
-	// ordinary updates Kubernetes carries that typed status into conversion.
-	if out.Status.V1Beta2.AddonStatus == nil {
-		out.Status.V1Beta2.AddonStatus = map[string]AddonStatus{}
-	}
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	preserve.AddInitializationSnapshot(status, "controlPlaneInitialized", in.Status.Initialization.ControlPlaneInitialized)
 	spec := map[string]any{}
 	if in.Spec.ClusterType != "" {
 		spec["clusterType"] = in.Spec.ClusterType
@@ -389,7 +337,7 @@ func Convert_v1beta3_OCIManagedControlPlane_To_v1beta1_OCIManagedControlPlane(in
 	if len(options) > 0 {
 		spec["clusterOptions"] = options
 	}
-	// Pre-bridge v1 status writers can omit this otherwise typed field.
+	// v1beta1 has no typed add-on status field.
 	if len(in.Status.AddonStatus) > 0 {
 		status["addonStatus"] = in.Status.AddonStatus
 	}

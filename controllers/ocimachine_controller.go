@@ -399,7 +399,6 @@ func (r *OCIMachineReconciler) reconcileNormal(ctx context.Context, logger logr.
 		})
 		return reconcile.Result{RequeueAfter: 10 * time.Second}, nil
 	case core.InstanceLifecycleStateStopping, core.InstanceLifecycleStateStopped, core.InstanceLifecycleStateMoving:
-		machineScope.SetNotReady()
 		machineScope.Info(fmt.Sprintf("Instance is in %s state and not ready", instance.LifecycleState))
 		v1beta1conditions.MarkFalse(machineScope.OCIMachine, infrastructurev1beta3.InstanceReadyCondition, infrastructurev1beta3.InstanceNotReadyReason, clusterv1.ConditionSeverityInfo, "")
 		conditions.Set(machineScope.OCIMachine, metav1.Condition{
@@ -489,7 +488,6 @@ func (r *OCIMachineReconciler) reconcileNormal(ctx context.Context, logger logr.
 		}
 		fallthrough
 	default:
-		machineScope.SetNotReady()
 		v1beta1conditions.MarkFalse(machineScope.OCIMachine, infrastructurev1beta3.InstanceReadyCondition, infrastructurev1beta3.InstanceProvisionFailedReason, clusterv1.ConditionSeverityError, "")
 		conditions.Set(machineScope.OCIMachine, metav1.Condition{
 			Type:   string(infrastructurev1beta3.InstanceReadyCondition),

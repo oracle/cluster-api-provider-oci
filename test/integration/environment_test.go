@@ -77,7 +77,7 @@ func TestManagerAndAdmissionWebhooks(t *testing.T) {
 		return false
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(BeTrue())
 
-	setLegacyReady(t, storedControlPlane, true)
+	setLegacyInitialized(t, storedControlPlane)
 	g.Eventually(func(g Gomega) {
 		updated := &infrastructurev1beta2.OCIManagedControlPlane{}
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, key, updated)).To(Succeed())

@@ -535,8 +535,7 @@ func (s *ManagedControlPlaneScope) ReconcileKubeconfig(ctx context.Context, okeC
 		return fmt.Errorf("updating kubeconfig secret: %w", updateErr)
 	}
 
-	// Set initialized to true to indicate the kubconfig has been created
-	s.OCIManagedControlPlane.Status.Initialized = true
+	// Record initialization after kubeconfig reconciliation succeeds.
 	s.OCIManagedControlPlane.Status.Initialization.ControlPlaneInitialized = k8sptr.To(true)
 
 	return nil

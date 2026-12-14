@@ -415,7 +415,7 @@ func (r *OCIMachinePoolReconciler) reconcileNormal(ctx context.Context, logger l
 		}
 		providerIDList := make([]string, 0)
 		for _, machine := range machines {
-			if machine.Status.Ready {
+			if ptr.ToBool(machine.Status.Initialization.Provisioned) {
 				providerIDList = append(providerIDList, *machine.Spec.ProviderID)
 			}
 		}

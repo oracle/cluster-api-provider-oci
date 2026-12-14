@@ -278,7 +278,8 @@ func (r *OCIVirtualMachinePoolReconciler) reconcileNormal(ctx context.Context, l
 		return reconcile.Result{}, nil
 	}
 
-	if !machinePoolScope.OCIManagedControlPlane.Status.Ready {
+	controlPlane := machinePoolScope.OCIManagedControlPlane
+	if !controlPlane.DeletionTimestamp.IsZero() || !ptr.ToBool(controlPlane.Status.Initialization.ControlPlaneInitialized) {
 		logger.Info("Cluster control plane is not ready yet")
 		return reconcile.Result{}, nil
 	}
@@ -339,7 +340,7 @@ func (r *OCIVirtualMachinePoolReconciler) reconcileNormal(ctx context.Context, l
 		}
 		providerIDList := make([]string, 0)
 		for _, machine := range machines {
-			if machine.Status.Ready {
+			if ptr.ToBool(machine.Status.Initialization.Provisioned) {
 				providerIDList = append(providerIDList, *machine.Spec.ProviderID)
 			}
 		}

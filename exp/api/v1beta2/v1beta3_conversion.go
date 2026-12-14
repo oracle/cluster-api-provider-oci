@@ -21,6 +21,7 @@ import (
 	preserve "github.com/oracle/cluster-api-provider-oci/internal/conversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/conversion"
+	"k8s.io/utils/ptr"
 	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
 )
 
@@ -30,9 +31,6 @@ func Convert_v1beta2_OCIMachinePoolStatus_To_v1beta3_OCIMachinePoolStatus(in *OC
 	out.Replicas = in.Replicas
 	out.InfrastructureMachineKind = in.InfrastructureMachineKind
 	out.Initialization.Provisioned = preserve.Initialization(in.Ready)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.Provisioned = preserve.CloneBool(in.V1Beta2.Initialization.Provisioned)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -58,10 +56,6 @@ func Convert_v1beta3_OCIMachinePoolStatus_To_v1beta2_OCIMachinePoolStatus(in *v1
 		out.FailureReason = in.Deprecated.V1Beta1.FailureReason
 		out.FailureMessage = in.Deprecated.V1Beta1.FailureMessage
 	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIMachinePoolV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &PoolInitializationStatus{Provisioned: preserve.CloneBool(in.Initialization.Provisioned)}
 	return nil
 }
 
@@ -72,9 +66,6 @@ func Convert_v1beta2_OCIManagedMachinePoolStatus_To_v1beta3_OCIManagedMachinePoo
 	out.Replicas = in.Replicas
 	out.InfrastructureMachineKind = in.InfrastructureMachineKind
 	out.Initialization.Provisioned = preserve.Initialization(in.Ready)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.Provisioned = preserve.CloneBool(in.V1Beta2.Initialization.Provisioned)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -101,10 +92,6 @@ func Convert_v1beta3_OCIManagedMachinePoolStatus_To_v1beta2_OCIManagedMachinePoo
 		out.FailureReason = in.Deprecated.V1Beta1.FailureReason
 		out.FailureMessages = preserve.CloneSlice(in.Deprecated.V1Beta1.FailureMessages)
 	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIManagedMachinePoolV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &PoolInitializationStatus{Provisioned: preserve.CloneBool(in.Initialization.Provisioned)}
 	return nil
 }
 
@@ -115,9 +102,6 @@ func Convert_v1beta2_OCIVirtualMachinePoolStatus_To_v1beta3_OCIVirtualMachinePoo
 	out.NodepoolLifecycleState = in.NodepoolLifecycleState
 	out.InfrastructureMachineKind = in.InfrastructureMachineKind
 	out.Initialization.Provisioned = preserve.Initialization(in.Ready)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.Provisioned = preserve.CloneBool(in.V1Beta2.Initialization.Provisioned)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -144,20 +128,12 @@ func Convert_v1beta3_OCIVirtualMachinePoolStatus_To_v1beta2_OCIVirtualMachinePoo
 		out.FailureReason = in.Deprecated.V1Beta1.FailureReason
 		out.FailureMessages = preserve.CloneSlice(in.Deprecated.V1Beta1.FailureMessages)
 	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIVirtualMachinePoolV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &PoolInitializationStatus{Provisioned: preserve.CloneBool(in.Initialization.Provisioned)}
 	return nil
 }
 
 func Convert_v1beta2_OCIMachinePoolMachineStatus_To_v1beta3_OCIMachinePoolMachineStatus(in *OCIMachinePoolMachineStatus, out *v1beta3.OCIMachinePoolMachineStatus, s conversion.Scope) error {
 	*out = v1beta3.OCIMachinePoolMachineStatus{}
-	out.Ready = in.Ready
 	out.Initialization.Provisioned = preserve.Initialization(in.Ready)
-	if in.V1Beta2 != nil && in.V1Beta2.Initialization != nil {
-		out.Initialization.Provisioned = preserve.CloneBool(in.V1Beta2.Initialization.Provisioned)
-	}
 	if in.V1Beta2 != nil {
 		out.Conditions = append([]metav1.Condition{}, in.V1Beta2.Conditions...)
 	}
@@ -170,17 +146,13 @@ func Convert_v1beta2_OCIMachinePoolMachineStatus_To_v1beta3_OCIMachinePoolMachin
 
 func Convert_v1beta3_OCIMachinePoolMachineStatus_To_v1beta2_OCIMachinePoolMachineStatus(in *v1beta3.OCIMachinePoolMachineStatus, out *OCIMachinePoolMachineStatus, s conversion.Scope) error {
 	*out = OCIMachinePoolMachineStatus{}
-	out.Ready = in.Ready
+	out.Ready = ptr.Deref(in.Initialization.Provisioned, false)
 	if in.Conditions != nil {
 		out.V1Beta2 = &OCIMachinePoolMachineV1Beta2Status{Conditions: preserve.CloneSlice(in.Conditions)}
 	}
 	if in.Deprecated != nil && in.Deprecated.V1Beta1 != nil {
 		out.Conditions = preserve.LegacyConditionsToV1Beta1(in.Deprecated.V1Beta1.Conditions)
 	}
-	if out.V1Beta2 == nil {
-		out.V1Beta2 = &OCIMachinePoolMachineV1Beta2Status{}
-	}
-	out.V1Beta2.Initialization = &PoolInitializationStatus{Provisioned: preserve.CloneBool(in.Initialization.Provisioned)}
 	return nil
 }
 
@@ -193,6 +165,7 @@ func Convert_v1beta2_OCIMachinePool_To_v1beta3_OCIMachinePool(in *OCIMachinePool
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.Provisioned, restored.Status.Initialization.Provisioned, true)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIMachinePoolDeprecatedStatus{}
@@ -211,6 +184,7 @@ func Convert_v1beta3_OCIMachinePool_To_v1beta2_OCIMachinePool(in *v1beta3.OCIMac
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0 && out.Status.FailureReason == nil && out.Status.FailureMessage == nil
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	preserve.AddInitializationSnapshot(status, "provisioned", in.Status.Initialization.Provisioned)
 	return preserve.MarshalSnapshot(out, nil, status)
 }
 
@@ -223,6 +197,7 @@ func Convert_v1beta2_OCIManagedMachinePool_To_v1beta3_OCIManagedMachinePool(in *
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.Provisioned, restored.Status.Initialization.Provisioned, true)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIManagedMachinePoolDeprecatedStatus{}
@@ -241,6 +216,7 @@ func Convert_v1beta3_OCIManagedMachinePool_To_v1beta2_OCIManagedMachinePool(in *
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0 && out.Status.FailureReason == nil && len(out.Status.FailureMessages) == 0
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	preserve.AddInitializationSnapshot(status, "provisioned", in.Status.Initialization.Provisioned)
 	return preserve.MarshalSnapshot(out, nil, status)
 }
 
@@ -253,6 +229,7 @@ func Convert_v1beta2_OCIVirtualMachinePool_To_v1beta3_OCIVirtualMachinePool(in *
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.Provisioned, restored.Status.Initialization.Provisioned, true)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIVirtualMachinePoolDeprecatedStatus{}
@@ -271,6 +248,7 @@ func Convert_v1beta3_OCIVirtualMachinePool_To_v1beta2_OCIVirtualMachinePool(in *
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0 && out.Status.FailureReason == nil && len(out.Status.FailureMessages) == 0
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	preserve.AddInitializationSnapshot(status, "provisioned", in.Status.Initialization.Provisioned)
 	return preserve.MarshalSnapshot(out, nil, status)
 }
 
@@ -283,6 +261,7 @@ func Convert_v1beta2_OCIMachinePoolMachine_To_v1beta3_OCIMachinePoolMachine(in *
 	if ok, err := utilconversion.UnmarshalData(out, &restored); err != nil || !ok {
 		return err
 	}
+	preserve.RestoreInitialization(&out.Status.Initialization.Provisioned, restored.Status.Initialization.Provisioned, false)
 	if restored.Status.Deprecated != nil {
 		if out.Status.Deprecated == nil {
 			out.Status.Deprecated = &v1beta3.OCIMachinePoolMachineDeprecatedStatus{}
@@ -301,6 +280,7 @@ func Convert_v1beta3_OCIMachinePoolMachine_To_v1beta2_OCIMachinePoolMachine(in *
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
 	keepDeprecated := in.Status.Deprecated != nil && len(out.Status.Conditions) == 0
 	status := preserve.StatusSnapshot(keepDeprecated, keepDeprecated && in.Status.Deprecated.V1Beta1 != nil, nil)
+	preserve.AddInitializationSnapshot(status, "provisioned", in.Status.Initialization.Provisioned)
 	return preserve.MarshalSnapshot(out, nil, status)
 }
 

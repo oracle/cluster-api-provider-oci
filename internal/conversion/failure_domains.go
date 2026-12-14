@@ -81,6 +81,9 @@ type ClusterSnapshot[Spec, Deprecated any] struct {
 	Status struct {
 		Deprecated     *Deprecated     `json:"deprecated"`
 		FailureDomains SnapshotDomains `json:"failureDomains"`
+		Initialization struct {
+			Provisioned *bool `json:"provisioned"`
+		} `json:"initialization"`
 	} `json:"status"`
 }
 

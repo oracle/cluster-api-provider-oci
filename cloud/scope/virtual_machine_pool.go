@@ -175,7 +175,7 @@ func (m *VirtualMachinePoolScope) ListandSetMachinePoolInstances(ctx context.Con
 					MachineType:  infrav3exp.Virtual,
 				},
 				Status: infrav3exp.OCIMachinePoolMachineStatus{
-					Ready: ready,
+					Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(ready)},
 				},
 			})
 		}

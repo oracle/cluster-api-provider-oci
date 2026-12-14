@@ -120,7 +120,6 @@ func (r *OCIClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, errors.Wrap(err, "failed to init patch helper")
 	}
-	ociCluster.Status.Initialization.Provisioned = scope.PreserveInitialization(ociCluster.Status.Initialization.Provisioned, ociCluster.Status.Ready)
 	clusterScope, err = scope.NewClusterScope(scope.ClusterScopeParams{
 		Client:                    r.Client,
 		Logger:                    &logger,
@@ -307,7 +306,6 @@ func (r *OCIClusterReconciler) reconcile(ctx context.Context, logger logr.Logger
 		Status: metav1.ConditionTrue,
 		Reason: clusterv1.ReadyReason,
 	})
-	cluster.Status.Ready = true
 	cluster.Status.Initialization.Provisioned = k8sptr.To(true)
 	return ctrl.Result{}, nil
 }

@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -164,12 +165,23 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 					}
 				}
 			} else {
+				parentPool := kind == "OCIMachinePool" || kind == "OCIManagedMachinePool" || kind == "OCIVirtualMachinePool"
 				expectBridgeMilestone(g, current, kind, false)
 				for _, version := range []string{"v1beta1", "v1beta2"} {
 					view := bridgeObject(kind, version, namespace.Name, name)
 					g.Expect(apiClient.Get(testContext, key, view)).To(Succeed())
 					fake := bridgeObject(kind, "v1beta3", namespace.Name, name)
 					fake.Object["status"] = bridgeStatus(kind, true, "Forged")
+					if parentPool {
+						// Legacy pool conversions rely on the provisioning backup.
+						// Protection against annotation edits is a follow-up.
+						unstructured.RemoveNestedField(fake.Object, "status", "initialization")
+					}
+					if kind == "OCIManagedControlPlane" && version == "v1beta1" {
+						// v1beta1 add-on status uses an annotation backup.
+						// Provisioning must still ignore a fabricated milestone.
+						unstructured.RemoveNestedField(fake.Object, "status", "addonStatus")
+					}
 					raw, err := json.Marshal(fake.Object)
 					g.Expect(err).NotTo(HaveOccurred())
 					view.SetAnnotations(map[string]string{clusterv1.PausedAnnotation: "", utilconversion.DataAnnotation: string(raw)})
@@ -180,8 +192,8 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 					g.Expect(err).NotTo(HaveOccurred())
 					g.Expect(addon).To(BeEmpty())
 				}
-				// /status discards this metadata write. Initialization and addon state must
-				// therefore survive in typed status across older-version reads and writes.
+				// /status discards the attempted metadata write. Legacy reads
+				// must preserve the milestone and add-on observations.
 				current.Object["status"] = bridgeStatus(kind, true, "Observed")
 				annotations := current.GetAnnotations()
 				if annotations == nil {
@@ -196,8 +208,16 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 				for _, version := range []string{"v1beta1", "v1beta2"} {
 					oldView := bridgeObject(kind, version, namespace.Name, name)
 					g.Expect(apiClient.Get(testContext, key, oldView)).To(Succeed())
+					snapshot := &unstructured.Unstructured{}
+					g.Expect(json.Unmarshal([]byte(oldView.GetAnnotations()[utilconversion.DataAnnotation]), &snapshot.Object)).To(Succeed())
+					expectBridgeMilestone(g, snapshot, kind, true)
 					forged := bridgeObject(kind, "v1beta3", namespace.Name, name)
-					forged.Object["status"] = bridgeStatus(kind, false, "Forged")
+					snapshotStatus := bridgeStatus(kind, false, "Forged")
+					if kind == "OCIManagedControlPlane" && version == "v1beta1" {
+						// Add-on observations round-trip through the legacy snapshot.
+						snapshotStatus["addonStatus"] = bridgeStatus(kind, true, "Observed")["addonStatus"]
+					}
+					forged.Object["status"] = snapshotStatus
 					raw, err := json.Marshal(forged.Object)
 					g.Expect(err).NotTo(HaveOccurred())
 					oldView.SetAnnotations(map[string]string{clusterv1.PausedAnnotation: "", utilconversion.DataAnnotation: string(raw), "ordinary": "updated"})
@@ -214,7 +234,7 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 						g.Expect(version).To(Equal("Observed"))
 					}
 					g.Expect(current.GetUID()).To(Equal(uid))
-					// Typed old /status updates retain history even while Ready remains false.
+					// Legacy status updates retain the recorded milestone.
 					g.Expect(apiClient.Get(testContext, key, oldView)).To(Succeed())
 					if kind == "OCICluster" || kind == "OCIManagedCluster" {
 						g.Expect(unstructured.SetNestedStringMap(oldView.Object, map[string]string{"placement": "edited"}, "status", "failureDomains", "ad-1", "attributes")).To(Succeed())
@@ -228,11 +248,13 @@ func TestV1Beta3ConversionBridge(t *testing.T) {
 						g.Expect(domains).To(HaveLen(1))
 						g.Expect(domains[0].(map[string]interface{})["attributes"]).To(Equal(map[string]interface{}{"placement": "edited"}))
 					}
-					// Create through each old API also strips supplied status and ignores
-					// the snapshot's status when rendering the new view.
+					// Create through each old API strips supplied typed status.
 					draft := bridgeObject(kind, version, namespace.Name, name+"-"+version)
 					draft.Object["status"] = map[string]interface{}{"ready": true, "initialized": true, "v1beta2": map[string]interface{}{"initialization": map[string]interface{}{"provisioned": true, "controlPlaneInitialized": true}}}
 					forged.Object["status"] = bridgeStatus(kind, true, "Forged")
+					if parentPool {
+						unstructured.RemoveNestedField(forged.Object, "status", "initialization")
+					}
 					raw, err = json.Marshal(forged.Object)
 					g.Expect(err).NotTo(HaveOccurred())
 					draft.SetAnnotations(map[string]string{clusterv1.PausedAnnotation: "", utilconversion.DataAnnotation: string(raw)})
@@ -342,9 +364,15 @@ func TestLegacyControlPlaneAddonStatus(t *testing.T) {
 			controlPlane.Object["status"] = map[string]interface{}{"addonStatus": addon("1.0")}
 			g.Expect(c.Status().Update(testContext, controlPlane)).To(Succeed())
 
-			legacy := bridgeObject(controlPlane.GetKind(), "v1beta1", namespace.Name, controlPlane.GetName())
+			version := "v1beta1"
+			if tc.typedStatus != nil {
+				version = "v1beta2"
+			}
+			legacy := bridgeObject(controlPlane.GetKind(), version, namespace.Name, controlPlane.GetName())
 			g.Expect(c.Get(testContext, key, legacy)).To(Succeed())
-			if tc.preBridgeWriter {
+			if tc.typedStatus != nil {
+				g.Expect(unstructured.SetNestedMap(legacy.Object, tc.typedStatus, "status", "addonStatus")).To(Succeed())
+			} else if tc.preBridgeWriter {
 				var snapshot map[string]interface{}
 				g.Expect(json.Unmarshal([]byte(legacy.GetAnnotations()[utilconversion.DataAnnotation]), &snapshot)).To(Succeed())
 				version, _, err := unstructured.NestedString(snapshot, "status", "addonStatus", "cni", "currentlyInstalledVersion")
@@ -365,10 +393,6 @@ func TestLegacyControlPlaneAddonStatus(t *testing.T) {
 				annotations := legacy.GetAnnotations()
 				annotations[utilconversion.DataAnnotation] = string(raw)
 				legacy.SetAnnotations(annotations)
-				unstructured.RemoveNestedField(legacy.Object, "status", "v1beta2", "addonStatus")
-				if tc.typedStatus != nil {
-					g.Expect(unstructured.SetNestedMap(legacy.Object, tc.typedStatus, "status", "v1beta2", "addonStatus")).To(Succeed())
-				}
 				g.Expect(unstructured.SetNestedField(legacy.Object, true, "status", "ready")).To(Succeed())
 			}
 			g.Expect(c.Status().Update(testContext, legacy)).To(Succeed())
@@ -512,6 +536,61 @@ func testLegacyTemplateMetadata(t *testing.T, apiClient client.Client, kind, ver
 	}
 }
 
+func TestLegacyPoolWritesPreserveProvisioning(t *testing.T) {
+	g := NewWithT(t)
+	apiClient, err := client.New(testEnvironment.Config, client.Options{Scheme: testEnvironment.GetScheme()})
+	g.Expect(err).NotTo(HaveOccurred())
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "legacy-pool-"}}
+	g.Expect(apiClient.Create(testContext, namespace)).To(Succeed())
+	t.Cleanup(func() { deleteAndIgnoreNotFound(t, namespace) })
+	for _, kind := range []string{"OCIMachinePool", "OCIManagedMachinePool", "OCIVirtualMachinePool"} {
+		for _, version := range []string{"v1beta1", "v1beta2"} {
+			t.Run(kind+"/"+version, func(t *testing.T) {
+				g := NewWithT(t)
+				name := "preserve-" + version
+				native := bridgeObject(kind, "v1beta3", namespace.Name, name)
+				legacy := bridgeObject(kind, version, namespace.Name, name)
+				key := client.ObjectKeyFromObject(native)
+				g.Expect(apiClient.Create(testContext, native)).To(Succeed())
+
+				// A legacy status replacement can omit or clear ready after the
+				// pool was provisioned. Only current readiness should change.
+				for _, replacement := range []map[string]interface{}{
+					{"replicas": int64(2)},
+					{"replicas": int64(2), "ready": false},
+				} {
+					native.Object["status"] = bridgeStatus(kind, true, "Provisioned")
+					g.Expect(apiClient.Status().Update(testContext, native)).To(Succeed())
+					g.Expect(apiClient.Get(testContext, key, legacy)).To(Succeed())
+					g.Expect(legacy.Object["status"]).To(HaveKeyWithValue("ready", true))
+					legacy.Object["status"] = replacement
+					g.Expect(apiClient.Status().Update(testContext, legacy)).To(Succeed())
+					g.Expect(apiClient.Get(testContext, key, native)).To(Succeed())
+					expectBridgeMilestone(g, native, kind, true)
+					g.Expect(native.Object["status"]).To(HaveKeyWithValue("ready", false))
+					g.Expect(native.Object["status"]).To(HaveKeyWithValue("replicas", int64(2)))
+				}
+				g.Expect(native.GetDeletionTimestamp()).To(BeNil())
+
+				g.Expect(apiClient.Patch(testContext, legacy, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"test":"preserved"}}}`)))).To(Succeed())
+				g.Expect(apiClient.Get(testContext, key, native)).To(Succeed())
+				g.Expect(native.GetLabels()).To(HaveKeyWithValue("test", "preserved"))
+				expectBridgeMilestone(g, native, kind, true)
+
+				g.Expect(apiClient.Status().Patch(testContext, legacy, client.RawPatch(types.MergePatchType, []byte(`{"status":{"replicas":3}}`)))).To(Succeed())
+				g.Expect(apiClient.Get(testContext, key, native)).To(Succeed())
+				expectBridgeMilestone(g, native, kind, true)
+				replicas, _, err := unstructured.NestedInt64(native.Object, "status", "replicas")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(replicas).To(Equal(int64(3)))
+				ready, _, err := unstructured.NestedBool(native.Object, "status", "ready")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(ready).To(BeFalse())
+			})
+		}
+	}
+}
+
 func bridgeObject(kind, version, namespace, name string) *unstructured.Unstructured {
 	resource := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": v3.GroupVersion.Group + "/" + version, "kind": kind, "metadata": map[string]interface{}{"name": name, "namespace": namespace, "annotations": map[string]interface{}{clusterv1.PausedAnnotation: ""}}}}
 	spec := map[string]interface{}{}
@@ -539,11 +618,16 @@ func bridgeStatus(kind string, milestone bool, reason string) map[string]interfa
 		field = "controlPlaneInitialized"
 	}
 	status := map[string]interface{}{"ready": false, "initialization": map[string]interface{}{field: milestone}, "conditions": []interface{}{map[string]interface{}{"type": "Ready", "status": "False", "reason": reason, "message": "Current observation", "lastTransitionTime": "2026-11-16T00:00:00Z"}}}
+	switch kind {
+	case "OCIMachinePool", "OCIManagedMachinePool", "OCIVirtualMachinePool":
+		status["ready"] = milestone
+	default:
+		delete(status, "ready")
+	}
 	if kind == "OCICluster" || kind == "OCIManagedCluster" {
 		status["failureDomains"] = []interface{}{map[string]interface{}{"name": "ad-1", "controlPlane": true, "attributes": map[string]interface{}{"placement": "retained"}}}
 	}
 	if kind == "OCIManagedControlPlane" {
-		status["initialized"] = false
 		status["addonStatus"] = map[string]interface{}{"cni": map[string]interface{}{"currentlyInstalledVersion": reason}}
 	}
 	return status

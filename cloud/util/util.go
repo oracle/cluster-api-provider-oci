@@ -361,27 +361,23 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 			continue
 		}
 		if actualMachine, exists := instanceNameToMachinePoolMachine[*specMachine.Spec.OCID]; exists {
+			if annotations.HasPaused(&actualMachine) || !actualMachine.DeletionTimestamp.IsZero() {
+				continue
+			}
 			helper, err := patch.NewHelper(&actualMachine, params.Client)
 			if err != nil {
 				return err
 			}
-			if specMachine.Status.Ready && !actualMachine.Status.Ready {
-				params.Logger.Info("Setting status of machine to active", "machine", actualMachine.Name)
-				actualMachine.Status.Ready = true
+			memberStatus, memberReason := metav1.ConditionFalse, clusterv1.NotReadyReason
+			if k8sptr.Deref(specMachine.Status.Initialization.Provisioned, false) {
+				actualMachine.Status.Initialization.Provisioned = k8sptr.To(true)
+				memberStatus, memberReason = metav1.ConditionTrue, clusterv1.ReadyReason
 			}
-			if !annotations.HasPaused(&actualMachine) && actualMachine.DeletionTimestamp.IsZero() {
-				actualMachine.Status.Initialization.Provisioned = scope.PreserveInitialization(actualMachine.Status.Initialization.Provisioned, actualMachine.Status.Ready)
-				memberStatus, memberReason := metav1.ConditionFalse, clusterv1.NotReadyReason
-				if specMachine.Status.Ready {
-					actualMachine.Status.Initialization.Provisioned = k8sptr.To(true)
-					memberStatus, memberReason = metav1.ConditionTrue, clusterv1.ReadyReason
-				}
-				conditions.Set(&actualMachine, metav1.Condition{
-					Type:   clusterv1.ReadyCondition,
-					Status: memberStatus,
-					Reason: memberReason,
-				})
-			}
+			conditions.Set(&actualMachine, metav1.Condition{
+				Type:   clusterv1.ReadyCondition,
+				Status: memberStatus,
+				Reason: memberReason,
+			})
 			if err := helper.Patch(ctx, &actualMachine, patch.WithOwnedConditions{
 				Conditions: []string{clusterv1.ReadyCondition},
 			}); err != nil {
@@ -417,7 +413,6 @@ func CreateMachinePoolMachinesIfNotExists(ctx context.Context, params MachinePar
 				MachineType:  specMachine.Spec.MachineType,
 			},
 		}
-		infraMachine.Status.Ready = specMachine.Status.Ready
 		controllerutil.AddFinalizer(infraMachine, infrav3exp.MachinePoolMachineFinalizer)
 		params.Logger.Info("Creating machinepool  machine", "machine", infraMachine.Name, "instanceName", specMachine.Name)
 
@@ -487,6 +482,7 @@ func DeleteOrphanedMachinePoolMachines(ctx context.Context, params MachineParams
 
 	return nil
 }
+
 func getRegionInfoFromInstanceMetadataServiceProd() ([]byte, error) {
 	request, err := http.NewRequest(http.MethodGet, instanceMetadataRegionInfoURLV2, nil)
 	if err != nil {

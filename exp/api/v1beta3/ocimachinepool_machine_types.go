@@ -53,10 +53,6 @@ type OCIMachinePoolMachineSpec struct {
 
 // OCIMachinePoolMachineStatus defines the observed state of OCIMachinePoolMachine
 type OCIMachinePoolMachineStatus struct {
-	// Flag set to true when machine is ready.
-	// +optional
-	Ready bool `json:"ready,omitempty"`
-
 	// Conditions defines current service state of the OCIMachinePool.
 	// +optional
 	// +listType=map

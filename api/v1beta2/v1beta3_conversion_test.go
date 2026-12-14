@@ -167,20 +167,11 @@ func TestV1Beta3TypedRoundTrips(t *testing.T) {
 						source, intermediate, restored = fixture.next(), fixture.old(), fixture.next()
 					}
 					fill.Fill(source)
-					// Current bridge objects explicitly represent initialization; bootstrap
-					// objects without a bridge are covered by focused tests below.
-					if !direction {
-						status := reflect.ValueOf(source).Elem().FieldByName("Status")
-						if status.IsValid() {
-							bridge := status.FieldByName("V1Beta2")
-							if bridge.IsNil() {
-								bridge.Set(reflect.New(bridge.Type().Elem()))
-							}
-							initialization := bridge.Elem().FieldByName("Initialization")
-							if initialization.IsNil() {
-								initialization.Set(reflect.New(initialization.Type().Elem()))
-							}
-						}
+					if controlPlane, ok := source.(*old.OCIManagedControlPlane); ok {
+						controlPlane.Status.Ready = controlPlane.Status.Initialized
+					}
+					if direction {
+						normalizeNativePoolFixture(source)
 					}
 					source.GetObjectKind().SetGroupVersionKind(schema.GroupVersionKind{})
 					expected := canonicalObjectJSON(t, source)
@@ -223,7 +214,7 @@ func TestLegacySchemesKeepV1Beta3Inactive(t *testing.T) {
 	}
 }
 
-func TestInitializationSurvivesLegacyStatusChanges(t *testing.T) {
+func TestLegacyProvisioningProjection(t *testing.T) {
 	scheme := conversionScheme(t)
 	for _, fixture := range conversionFixtures() {
 		if _, exists := reflect.TypeOf(fixture.next()).Elem().FieldByName("Status"); !exists {
@@ -233,6 +224,7 @@ func TestInitializationSurvivesLegacyStatusChanges(t *testing.T) {
 			source, legacy, restored := fixture.next(), fixture.old(), fixture.next()
 			source.(metav1.Object).SetUID("resource-uid")
 			status := reflect.ValueOf(source).Elem().FieldByName("Status")
+			parentPool := status.FieldByName("Ready").IsValid()
 			initialization := status.FieldByName("Initialization").Field(0)
 			completed := true
 			initialization.Set(reflect.ValueOf(&completed))
@@ -240,16 +232,16 @@ func TestInitializationSurvivesLegacyStatusChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			legacyStatus := reflect.ValueOf(legacy).Elem().FieldByName("Status")
-			legacyStatus.FieldByName("Ready").SetBool(false)
-			if field := legacyStatus.FieldByName("Initialized"); field.IsValid() {
-				field.SetBool(false)
+			if legacyStatus.FieldByName("Ready").Bool() != !parentPool {
+				t.Fatal("legacy readiness did not match the expected projection")
 			}
+			legacyStatus.FieldByName("Conditions").Set(reflect.ValueOf(clusterv1beta1.Conditions{{Type: "Ready", Status: "False"}}))
 			if err := scheme.Convert(legacy, restored, nil); err != nil {
 				t.Fatal(err)
 			}
 			value := reflect.ValueOf(restored).Elem().FieldByName("Status").FieldByName("Initialization").Field(0)
 			if value.IsNil() || !value.Elem().Bool() {
-				t.Fatal("legacy false erased completed initialization")
+				t.Fatal("legacy condition update erased completed initialization")
 			}
 			incomplete := false
 			initialization.Set(reflect.ValueOf(&incomplete))
@@ -588,8 +580,11 @@ func TestHistoricalV1Beta2Snapshots(t *testing.T) {
 					t.Fatal("conversion consumed the historical input annotation")
 				}
 				current := reflect.ValueOf(restored).Elem().FieldByName("Status")
-				if current.IsValid() && (current.FieldByName("Ready").Bool() || !current.FieldByName("Initialization").Field(0).IsNil()) {
-					t.Fatal("historical snapshot replaced current legacy observations")
+				if current.IsValid() {
+					ready := current.FieldByName("Ready")
+					if (ready.IsValid() && ready.Bool()) || !current.FieldByName("Initialization").Field(0).IsNil() {
+						t.Fatal("historical snapshot replaced current legacy observations")
+					}
 				}
 			}
 		})

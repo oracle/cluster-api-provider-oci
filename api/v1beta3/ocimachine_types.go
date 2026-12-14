@@ -154,10 +154,6 @@ type OCIMachineSpec struct {
 type OCIMachineStatus struct {
 	// INSERT ADDITIONAL STATUS FIELD - define observed state of machine
 
-	// Flag set to true when machine is ready.
-	// +optional
-	Ready bool `json:"ready,omitempty"`
-
 	// Addresses contains the addresses of the associated OCI instance.
 	Addresses []clusterv1beta1.MachineAddress `json:"addresses,omitempty"`
 

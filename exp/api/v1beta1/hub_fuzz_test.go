@@ -18,6 +18,8 @@ package v1beta1
 
 import (
 	"fmt"
+
+	native "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
@@ -56,40 +58,16 @@ func bridgeFuzzers() []interface{} {
 				(*obj)["valid-empty-domain"] = value
 			}
 		},
-		func(obj *OCIMachinePoolStatus, c randfill.Continue) {
+		func(obj *native.OCIMachinePool, c randfill.Continue) {
 			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIMachinePoolV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &PoolInitializationStatus{}
+			if obj.Status.Ready {
+				obj.Status.Initialization.Provisioned = new(true)
 			}
 		},
-		func(obj *OCIManagedMachinePoolStatus, c randfill.Continue) {
+		func(obj *native.OCIManagedMachinePool, c randfill.Continue) {
 			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIManagedMachinePoolV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &PoolInitializationStatus{}
-			}
-		},
-		func(obj *OCIVirtualMachinePoolStatus, c randfill.Continue) {
-			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIVirtualMachinePoolV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &PoolInitializationStatus{}
-			}
-		},
-		func(obj *OCIMachinePoolMachineStatus, c randfill.Continue) {
-			c.FillNoCustom(obj)
-			if obj.V1Beta2 == nil {
-				obj.V1Beta2 = &OCIMachinePoolMachineV1Beta2Status{}
-			}
-			if obj.V1Beta2.Initialization == nil {
-				obj.V1Beta2.Initialization = &PoolInitializationStatus{}
+			if obj.Status.Ready {
+				obj.Status.Initialization.Provisioned = new(true)
 			}
 		},
 	}

@@ -17,8 +17,9 @@ limitations under the License.
 package v1beta1
 
 import (
+	"encoding/json"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/json"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	utilconversion "sigs.k8s.io/cluster-api/util/conversion"
 )
@@ -162,14 +163,6 @@ type OCIManagedControlPlaneStatus struct {
 
 // OCIManagedControlPlaneV1Beta2Status groups the standard conditions used during the CAPI v1beta2 contract transition.
 type OCIManagedControlPlaneV1Beta2Status struct {
-	// AddonStatus preserves observed addon state through the legacy API status subresource.
-	// +optional
-	AddonStatus map[string]AddonStatus `json:"addonStatus,omitzero"`
-
-	// Initialization retains completed initialization independently of current health.
-	// +optional
-	Initialization *ControlPlaneInitializationStatus `json:"initialization,omitempty"`
-
 	// Conditions represents the observations of the resource's current state.
 	// +optional
 	// +listType=map
@@ -201,15 +194,25 @@ func (in *OCIManagedControlPlane) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	if decoded.Status == nil {
-		in.Status = OCIManagedControlPlaneStatus{}
-		if _, ok := in.Annotations[utilconversion.DataAnnotation]; ok {
-			// The API server strips status on create. Give the typed view an
-			// authoritative empty map so metadata cannot supply observations.
-			in.Status.V1Beta2 = &OCIManagedControlPlaneV1Beta2Status{AddonStatus: map[string]AddonStatus{}}
-		}
-	} else {
+	if decoded.Status != nil {
 		in.Status = *decoded.Status
+		return nil
+	}
+
+	in.Status = OCIManagedControlPlaneStatus{}
+	if data, ok := in.Annotations[utilconversion.DataAnnotation]; ok {
+		// Create strips status. Retain spec data from the snapshot without
+		// restoring status through a metadata annotation on create.
+		var snapshot map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(data), &snapshot); err != nil {
+			return err
+		}
+		delete(snapshot, "status")
+		sanitized, err := json.Marshal(snapshot)
+		if err != nil {
+			return err
+		}
+		in.Annotations[utilconversion.DataAnnotation] = string(sanitized)
 	}
 	return nil
 }

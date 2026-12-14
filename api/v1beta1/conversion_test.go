@@ -778,9 +778,8 @@ func TestConvert_v1beta3_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedContr
 			name: "all fields populated",
 			args: args{
 				in: &next.OCIManagedControlPlaneStatus{
-					Ready:       true,
-					Version:     func() *string { s := "v1.29.0"; return &s }(),
-					Initialized: true,
+					Initialization: next.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: new(true)},
+					Version:        func() *string { s := "v1.29.0"; return &s }(),
 					Conditions: []metav1.Condition{
 						{
 							Type:   "Available",
@@ -797,7 +796,7 @@ func TestConvert_v1beta3_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedContr
 			name: "minimal status",
 			args: args{
 				in: &next.OCIManagedControlPlaneStatus{
-					Ready: true,
+					Initialization: next.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: new(true)},
 				},
 				out: &OCIManagedControlPlaneStatus{},
 				s:   nil,

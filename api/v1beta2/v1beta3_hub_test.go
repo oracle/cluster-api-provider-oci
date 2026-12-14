@@ -77,6 +77,7 @@ func TestThreeVersionHubRoundTrips(t *testing.T) {
 			for iteration := 0; iteration < 25; iteration++ {
 				source := fixture.next().(conversion.Hub)
 				fill.Fill(source)
+				normalizeNativePoolFixture(source)
 				expected := canonicalObjectJSON(t, source)
 				current := source
 				for _, version := range []string{"v1beta1", "v1beta2"} {
@@ -273,72 +274,54 @@ func TestHubListsReplaceReusedItems(t *testing.T) {
 	}
 }
 
-func TestTypedInitializationBridgeAuthority(t *testing.T) {
+func TestLegacyFlagControlsNativeInitialization(t *testing.T) {
 	scheme := hubScheme(t)
 	for _, fixture := range conversionFixtures() {
 		if _, exists := reflect.TypeOf(fixture.old()).Elem().FieldByName("Status"); !exists {
 			continue
 		}
 		t.Run(fixture.name, func(t *testing.T) {
-			for _, state := range []string{"absent-not-ready", "absent-ready", "present-nil", "present-false", "present-true"} {
-				t.Run(state, func(t *testing.T) {
+			for _, ready := range []bool{false, true} {
+				t.Run(fmt.Sprintf("ready=%t", ready), func(t *testing.T) {
 					source, target := fixture.old(), fixture.next()
 					status := reflect.ValueOf(source).Elem().FieldByName("Status")
-					ready := state != "absent-not-ready"
 					status.FieldByName("Ready").SetBool(ready)
 					if field := status.FieldByName("Initialized"); field.IsValid() {
 						field.SetBool(ready)
 					}
-					if strings.HasPrefix(state, "present-") {
-						bridge := status.FieldByName("V1Beta2")
-						bridge.Set(reflect.New(bridge.Type().Elem()))
-						initialization := bridge.Elem().FieldByName("Initialization")
-						initialization.Set(reflect.New(initialization.Type().Elem()))
-						if state != "present-nil" {
-							value := state == "present-true"
-							initialization.Elem().Field(0).Set(reflect.ValueOf(&value))
-						}
-					}
-					// Forged status in the snapshot cannot establish or replace typed history.
-					forged := fixture.next()
-					forged.(metav1.Object).SetAnnotations(nil)
-					forgedStatus := reflect.ValueOf(forged).Elem().FieldByName("Status")
-					value := true
-					forgedStatus.FieldByName("Initialization").Field(0).Set(reflect.ValueOf(&value))
-					if err := utilconversion.MarshalData(forged.(metav1.Object), source.(metav1.Object)); err != nil {
+
+					// Parent pools carry their independent provisioning milestone
+					// in the snapshot when the legacy Ready flag is false.
+					snapshot := fixture.next()
+					pool := reflect.ValueOf(snapshot).Elem().FieldByName("Status").FieldByName("Ready").IsValid()
+					reflect.ValueOf(snapshot).Elem().FieldByName("Status").FieldByName("Initialization").Field(0).Set(reflect.ValueOf(new(true)))
+					if err := utilconversion.MarshalData(snapshot.(metav1.Object), source.(metav1.Object)); err != nil {
 						t.Fatal(err)
 					}
-					annotations := source.(metav1.Object).GetAnnotations()
-					var payload map[string]interface{}
-					if err := json.Unmarshal([]byte(annotations[utilconversion.DataAnnotation]), &payload); err != nil {
-						t.Fatal(err)
-					}
-					payload["apiVersion"] = next.GroupVersion.String()
-					raw, err := json.Marshal(payload)
-					if err != nil {
-						t.Fatal(err)
-					}
-					annotations[utilconversion.DataAnnotation] = string(raw)
 					if err := scheme.Convert(source, target, nil); err != nil {
 						t.Fatal(err)
 					}
-					actual := reflect.ValueOf(target).Elem().FieldByName("Status").FieldByName("Initialization").Field(0)
-					switch state {
-					case "absent-not-ready", "present-nil":
-						if !actual.IsNil() {
-							t.Fatal("snapshot or compatibility Ready replaced explicit/absent history")
-						}
-					case "present-false":
-						if actual.IsNil() || actual.Elem().Bool() {
-							t.Fatal("typed false was replaced")
-						}
-					default:
-						if actual.IsNil() || !actual.Elem().Bool() {
-							t.Fatal("authoritative completion was lost")
-						}
+					milestone := reflect.ValueOf(target).Elem().FieldByName("Status").FieldByName("Initialization").Field(0)
+					if (ready || pool) && (milestone.IsNil() || !milestone.Elem().Bool()) {
+						t.Fatal("legacy readiness or parent pool snapshot lost completed provisioning")
+					}
+					if !ready && !pool && !milestone.IsNil() {
+						t.Fatal("snapshot established provisioning without legacy readiness")
 					}
 				})
 			}
 		})
+	}
+}
+
+// Native controllers record provisioning when a pool first becomes ready.
+func normalizeNativePoolFixture(object runtime.Object) {
+	status := reflect.ValueOf(object).Elem().FieldByName("Status")
+	if !status.IsValid() || !status.FieldByName("Ready").IsValid() {
+		return
+	}
+	milestone := status.FieldByName("Initialization").Field(0)
+	if status.FieldByName("Ready").Bool() {
+		milestone.Set(reflect.ValueOf(new(true)))
 	}
 }

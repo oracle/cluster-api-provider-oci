@@ -195,38 +195,6 @@ spec:
                 description: V1Beta2 groups the fields used for the CAPI v1beta2 contract
                   transition.
                 properties:
-                  addonStatus:
-                    additionalProperties:
-                      description: AddonStatus defines the status of an Addon.
-                      properties:
-                        addonError:
-                          description: AddonError defines the error encountered by
-                            the Addon.
-                          properties:
-                            code:
-                              description: Code defines a  short error code that defines
-                                the upstream error, meant for programmatic parsing.
-                              type: string
-                            message:
-                              description: Message defines a human-readable error
-                                string of the upstream error.
-                              type: string
-                            status:
-                              description: Status defines the status of the HTTP response
-                                encountered in the upstream error.
-                              type: string
-                          type: object
-                        currentlyInstalledVersion:
-                          description: Version represents the version of the addon.
-                          type: string
-                        lifecycleState:
-                          description: LifecycleState defines the lifecycle state
-                            of the addon.
-                          type: string
-                      type: object
-                    description: AddonStatus preserves observed addon state through
-                      the legacy API status subresource.
-                    type: object
                   conditions:
                     description: Conditions represents the observations of the resource's
                       current state.
@@ -289,13 +257,6 @@ spec:
                     x-kubernetes-list-map-keys:
                     - type
                     x-kubernetes-list-type: map
-                  initialization:
-                    description: Initialization retains completed initialization independently
-                      of current health.
-                    properties:
-                      controlPlaneInitialized:
-                        type: boolean
-                    type: object
                 type: object
               version:
                 description: Version represents the current Kubernetes version for
@@ -702,13 +663,6 @@ spec:
                     x-kubernetes-list-map-keys:
                     - type
                     x-kubernetes-list-type: map
-                  initialization:
-                    description: Initialization retains completed initialization independently
-                      of current health.
-                    properties:
-                      controlPlaneInitialized:
-                        type: boolean
-                    type: object
                 type: object
               version:
                 description: Version represents the current Kubernetes version for
@@ -1124,13 +1078,6 @@ spec:
                       has completed for this resource UID.
                     type: boolean
                 type: object
-              initialized:
-                description: |-
-                  Initialized denotes whether or not the control plane has the
-                  uploaded kubernetes config-map.
-                type: boolean
-              ready:
-                type: boolean
               version:
                 description: Version represents the current Kubernetes version for
                   the control plane.

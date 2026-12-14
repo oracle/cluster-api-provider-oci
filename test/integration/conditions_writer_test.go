@@ -139,8 +139,7 @@ func TestConditionPatchPreservesConcurrentState(t *testing.T) {
 		g.Expect(standard.Get(stored, "Ready").ObservedGeneration).To(Equal(hub.Generation))
 	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 	g.Expect(c.Get(testContext, key, hub)).To(Succeed())
-	g.Expect(hub.Status.Initialization.Provisioned).To(Equal(ptr.To(false)))
-	g.Expect(hub.Status.Ready).To(BeTrue())
+	g.Expect(hub.Status.Initialization.Provisioned).To(Equal(ptr.To(true)))
 	g.Expect(nativeLegacy.IsTrue(hub, clusterv1.ReadyCondition)).To(BeTrue())
 	g.Expect(hub.Status.Conditions).To(ContainElement(HaveField("Type", "OtherControllerReady")))
 	g.Expect(hub.Status.Conditions).To(ContainElement(HaveField("Type", string(infrav1.InstanceReadyCondition))))
@@ -164,7 +163,7 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 		InfraMachinePoolUID: pool.UID, Namespace: namespace.Name, Logger: &logger,
 		SpecInfraMachines: []expnative.OCIMachinePoolMachine{{
 			Spec:   expnative.OCIMachinePoolMachineSpec{OCID: ptr.To("ocid1.instance.oc1..observed"), ProviderID: ptr.To("oci://observed"), InstanceName: ptr.To("observed")},
-			Status: expnative.OCIMachinePoolMachineStatus{Ready: true},
+			Status: expnative.OCIMachinePoolMachineStatus{Initialization: expnative.OCIMachinePoolMachineInitializationStatus{Provisioned: ptr.To(true)}},
 		}},
 	}
 	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(Succeed())
@@ -181,7 +180,7 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 	params.SpecInfraMachines = append(params.SpecInfraMachines, expnative.OCIMachinePoolMachine{
 		Spec: expnative.OCIMachinePoolMachineSpec{OCID: ptr.To(firstSiblingID), ProviderID: ptr.To("oci://sibling"), InstanceName: ptr.To("sibling")},
 	})
-	rejectedField := []byte(`"ready":true`)
+	rejectedField := []byte(`"provisioned":true`)
 	writeErr := errors.New("injected member readiness rejection")
 	patchAttempts := 0
 	rejectingClient := interceptor.NewClient(c, interceptor.Funcs{
@@ -201,7 +200,7 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 		},
 	})
 
-	// CAPI can save the condition even when the legacy readiness write fails.
+	// CAPI can save the condition even when the provisioning milestone write fails.
 	// The helper error still stops the loop before sibling creation.
 	params.Client = rejectingClient
 	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(MatchError(ContainSubstring(writeErr.Error())))
@@ -216,7 +215,7 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 	standard.Delete(member, clusterv1.ReadyCondition)
 	g.Expect(c.Status().Patch(testContext, member, client.MergeFrom(before))).To(Succeed())
 
-	// Rejecting the condition also stops the loop, even if the flag is saved.
+	// Rejecting the condition also stops the loop, even if the milestone is saved.
 	rejectedField = []byte(`"conditions":`)
 	g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(MatchError(ContainSubstring(writeErr.Error())))
 	g.Expect(patchAttempts).To(Equal(2))
@@ -245,7 +244,7 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 	nativeMember.Status.Initialization.Provisioned = ptr.To(false)
 	g.Expect(c.Status().Patch(testContext, nativeMember, client.MergeFrom(beforeInitialization))).To(Succeed())
 	for _, ready := range []bool{true, false} {
-		params.SpecInfraMachines[0].Status.Ready = ready
+		params.SpecInfraMachines[0].Status.Initialization.Provisioned = ptr.To(ready)
 		g.Expect(cloudutil.CreateMachinePoolMachinesIfNotExists(testContext, params)).To(Succeed())
 		g.Expect(c.Get(testContext, client.ObjectKeyFromObject(member), member)).To(Succeed())
 		// Legacy readiness records completed provisioning; the condition tracks current health.
@@ -261,8 +260,8 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 		expectModernHealth(g, member, "Ready", status)
 	}
 
-	// A condition-only failure also stops sibling creation when the flag was already saved.
-	params.SpecInfraMachines[0].Status.Ready = true
+	// A condition-only failure also stops sibling creation when the milestone was already saved.
+	params.SpecInfraMachines[0].Status.Initialization.Provisioned = ptr.To(true)
 	laterSiblingID := "ocid1.instance.oc1..later-sibling"
 	params.SpecInfraMachines = append(params.SpecInfraMachines, expnative.OCIMachinePoolMachine{
 		Spec: expnative.OCIMachinePoolMachineSpec{OCID: ptr.To(laterSiblingID), ProviderID: ptr.To("oci://later-sibling"), InstanceName: ptr.To("later-sibling")},
@@ -292,7 +291,17 @@ func TestPoolMemberProducerPersistsObservedReadiness(t *testing.T) {
 
 func setLegacyReady(t *testing.T, object client.Object, ready bool) {
 	t.Helper()
-	data, err := json.Marshal(map[string]interface{}{"status": map[string]interface{}{"ready": ready}})
+	setLegacyStatusFlag(t, object, "ready", ready)
+}
+
+func setLegacyInitialized(t *testing.T, object client.Object) {
+	t.Helper()
+	setLegacyStatusFlag(t, object, "initialized", true)
+}
+
+func setLegacyStatusFlag(t *testing.T, object client.Object, field string, value bool) {
+	t.Helper()
+	data, err := json.Marshal(map[string]interface{}{"status": map[string]interface{}{field: value}})
 	g := NewWithT(t)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(testEnvironment.Status().Patch(testContext, object, client.RawPatch(types.MergePatchType, data))).To(Succeed())

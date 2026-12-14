@@ -248,14 +248,13 @@ func TestOCIMachineLifecycle(t *testing.T) {
 	g.Expect(testEnvironment.Patch(testContext, native, client.MergeFrom(before))).To(Succeed())
 	g.Eventually(func(g Gomega) {
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, ociMachineKey, native)).To(Succeed())
-		g.Expect(native.Status.Ready).To(BeFalse())
 		g.Expect(nativeLegacy.IsFalse(native, clusterv1.ReadyCondition)).To(BeTrue())
 		g.Expect(conditions.IsFalse(native, clusterv1.ReadyCondition)).To(BeTrue())
 		g.Expect(native.Status.Initialization.Provisioned).To(Equal(common.Bool(true)))
 
 		legacyView := &infrastructurev1beta2.OCIMachine{}
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, ociMachineKey, legacyView)).To(Succeed())
-		g.Expect(legacyView.Status.Ready).To(BeFalse())
+		g.Expect(legacyView.Status.Ready).To(BeTrue())
 		expectReadyMatchesLegacy(g, legacyView)
 	}).WithTimeout(10 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 

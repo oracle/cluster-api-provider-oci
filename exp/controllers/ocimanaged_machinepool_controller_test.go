@@ -167,7 +167,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 				ID: common.String("cluster-id"),
 			},
 			Status: infrastructurev1beta3.OCIManagedControlPlaneStatus{
-				Ready: true,
+				Initialization: infrastructurev1beta3.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: common.Bool(true)},
 			},
 		}
 		ms, err = scope.NewManagedMachinePoolScope(scope.ManagedMachinePoolScopeParams{
@@ -209,7 +209,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			name: name,
 			testSpecificSetup: func(_ *test, poolScope *scope.ManagedMachinePoolScope, _ *mock_containerengine.MockClient) {
 				poolScope.Cluster.Status.Initialization.InfrastructureProvisioned = common.Bool(infrastructureProvisioned)
-				poolScope.OCIManagedControlPlane.Status.Ready = controlPlaneReady
+				poolScope.OCIManagedControlPlane.Status.Initialization.ControlPlaneInitialized = common.Bool(controlPlaneReady)
 				pool := poolScope.OCIManagedMachinePool
 				pool.Status.Ready = true
 				v1beta1conditions.MarkTrue(pool, infrav3exp.NodePoolReadyCondition)
@@ -648,7 +648,7 @@ func TestDeletionFunction(t *testing.T) {
 				ID: common.String("cluster-id"),
 			},
 			Status: infrastructurev1beta3.OCIManagedControlPlaneStatus{
-				Ready: true,
+				Initialization: infrastructurev1beta3.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: common.Bool(true)},
 			},
 		}
 		ms, err = scope.NewManagedMachinePoolScope(scope.ManagedMachinePoolScopeParams{

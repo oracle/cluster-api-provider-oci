@@ -173,10 +173,10 @@ func TestNativeControlPlanePreservesLegacyVersion(t *testing.T) {
 				g.Expect(c.Create(testContext, recreated)).To(Succeed())
 				g.Expect(recreated.Spec.Version).To(Equal(tc.value))
 
-				native.Status.Ready = true
+				native.Status.Initialization.ControlPlaneInitialized = ptr.To(true)
 				g.Expect(c.Status().Update(testContext, native)).To(Succeed())
 				g.Expect(c.Get(testContext, key, native)).To(Succeed())
-				g.Expect(native.Status.Ready).To(BeTrue())
+				g.Expect(native.Status.Initialization.ControlPlaneInitialized).To(Equal(ptr.To(true)))
 				g.Expect(native.Spec.Version).To(Equal(tc.value))
 
 				before := native.DeepCopy()
@@ -232,7 +232,7 @@ func TestUnnamedLegacyFailureDomainDoesNotBlockNativeStatus(t *testing.T) {
 				)))
 
 				before := stored.DeepCopy()
-				g.Expect(unstructured.SetNestedField(stored.Object, true, "status", "ready")).To(Succeed())
+				g.Expect(unstructured.SetNestedField(stored.Object, true, "status", "initialization", "provisioned")).To(Succeed())
 				g.Expect(c.Status().Patch(testContext, stored, client.MergeFrom(before))).To(Succeed())
 				g.Expect(c.Get(testContext, key, legacy)).To(Succeed())
 				ready, _, err := unstructured.NestedBool(legacy.Object, "status", "ready")
@@ -283,10 +283,10 @@ func TestV1Beta3SchemaValidationInIsolatedAPIServer(t *testing.T) {
 		template.Spec.Template.Spec.Version = version
 		g.Expect(c.Create(testContext, template)).To(Succeed())
 	}
-	cluster := &next.OCICluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: namespace.Name}, Spec: next.OCIClusterSpec{CompartmentId: "compartment"}, Status: next.OCIClusterStatus{Ready: true, Initialization: next.OCIClusterInitializationStatus{Provisioned: ptr.To(true)}}}
+	cluster := &next.OCICluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: namespace.Name}, Spec: next.OCIClusterSpec{CompartmentId: "compartment"}, Status: next.OCIClusterStatus{Initialization: next.OCIClusterInitializationStatus{Provisioned: ptr.To(true)}}}
 	g.Expect(c.Create(testContext, cluster)).To(Succeed())
 	g.Expect(cluster.Status.Initialization.Provisioned).To(BeNil(), "Create must discard status")
-	cluster.Status = next.OCIClusterStatus{Ready: true, Initialization: next.OCIClusterInitializationStatus{Provisioned: ptr.To(true)}, FailureDomains: []clusterv1.FailureDomain{{Name: "ad", Attributes: map[string]string{"oci-ad": "AD-1"}}}, Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: cluster.Generation, LastTransitionTime: metav1.NewTime(time.Now())}}}
+	cluster.Status = next.OCIClusterStatus{Initialization: next.OCIClusterInitializationStatus{Provisioned: ptr.To(true)}, FailureDomains: []clusterv1.FailureDomain{{Name: "ad", Attributes: map[string]string{"oci-ad": "AD-1"}}}, Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: cluster.Generation, LastTransitionTime: metav1.NewTime(time.Now())}}}
 	g.Expect(c.Status().Update(testContext, cluster)).To(Succeed())
 	stored := &next.OCICluster{}
 	g.Expect(c.Get(testContext, client.ObjectKeyFromObject(cluster), stored)).To(Succeed())

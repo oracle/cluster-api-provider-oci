@@ -67,7 +67,7 @@ func TestControlPlaneReconciliation(t *testing.T) {
 			Namespace: "test",
 		},
 		Status: infrastructurev1beta3.OCIManagedClusterStatus{
-			Ready: false,
+			Initialization: infrastructurev1beta3.OCIManagedClusterInitializationStatus{Provisioned: common.Bool(false)},
 		},
 	}
 	tests := []struct {

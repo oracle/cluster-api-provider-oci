@@ -102,7 +102,7 @@ func TestInstancePoolResizeReadiness(t *testing.T) {
 					clusterv1.MachinePoolNameLabel: machinePool.Name,
 				}},
 				Spec:   infrav3exp.OCIMachinePoolMachineSpec{OCID: common.String("existing-instance")},
-				Status: infrav3exp.OCIMachinePoolMachineStatus{Ready: true},
+				Status: infrav3exp.OCIMachinePoolMachineStatus{Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(true)}},
 			}
 			scheme := testScheme()
 			live := fake.NewClientBuilder().WithScheme(scheme).

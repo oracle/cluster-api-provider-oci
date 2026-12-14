@@ -216,8 +216,6 @@ type KubernetesNetworkConfig struct {
 
 // OCIManagedControlPlaneStatus defines the observed state of OCIManagedControlPlane
 type OCIManagedControlPlaneStatus struct {
-	// +optional
-	Ready bool `json:"ready"`
 	// NetworkSpec encapsulates all things related to OCI network.
 	// +optional
 	// +listType=map
@@ -231,11 +229,6 @@ type OCIManagedControlPlaneStatus struct {
 	// AddonStatus represents the status of the addon.
 	// +optional
 	AddonStatus map[string]AddonStatus `json:"addonStatus,omitempty"`
-
-	// Initialized denotes whether or not the control plane has the
-	// uploaded kubernetes config-map.
-	// +optional
-	Initialized bool `json:"initialized"`
 
 	// Initialization reports completed provisioning milestones.
 	// +optional

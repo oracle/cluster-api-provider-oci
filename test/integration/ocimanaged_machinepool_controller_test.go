@@ -62,7 +62,7 @@ func TestOCIManagedMachinePoolLifecycle(t *testing.T) {
 	g.Expect(testEnvironment.Create(testContext, controlPlane)).To(Succeed())
 	storedControlPlane := &infrastructurev1beta2.OCIManagedControlPlane{}
 	g.Expect(testEnvironment.GetAPIReader().Get(testContext, client.ObjectKeyFromObject(controlPlane), storedControlPlane)).To(Succeed())
-	setLegacyReady(t, storedControlPlane, true)
+	setLegacyInitialized(t, storedControlPlane)
 
 	machinePool := managedCAPIMachinePool(cluster, version, 2)
 	g.Expect(testEnvironment.Create(testContext, machinePool)).To(Succeed())

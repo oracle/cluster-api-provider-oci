@@ -280,7 +280,8 @@ func (r *OCIManagedMachinePoolReconciler) reconcileNormal(ctx context.Context, l
 		return reconcile.Result{}, nil
 	}
 
-	if !machinePoolScope.OCIManagedControlPlane.Status.Ready {
+	controlPlane := machinePoolScope.OCIManagedControlPlane
+	if !controlPlane.DeletionTimestamp.IsZero() || !ptr.ToBool(controlPlane.Status.Initialization.ControlPlaneInitialized) {
 		logger.Info("Cluster control plane is not ready yet")
 		return reconcile.Result{}, nil
 	}
@@ -421,7 +422,7 @@ func (r *OCIManagedMachinePoolReconciler) reconcileManagedMachines(ctx context.C
 				MachineType:  infrav3exp.Managed,
 			},
 			Status: infrav3exp.OCIMachinePoolMachineStatus{
-				Ready: ready,
+				Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(ready)},
 			},
 		})
 	}

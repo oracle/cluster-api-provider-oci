@@ -292,7 +292,7 @@ func (m *MachinePoolScope) SetListandSetMachinePoolInstances(ctx context.Context
 				MachineType:  infrav3exp.SelfManaged,
 			},
 			Status: infrav3exp.OCIMachinePoolMachineStatus{
-				Ready: ready,
+				Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(ready)},
 			},
 		})
 	}
