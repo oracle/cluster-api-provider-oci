@@ -1,5 +1,5 @@
 # Build the manager binary
-ARG BUILDER_IMAGE=golang:1.26.10
+ARG BUILDER_IMAGE=golang:1.27.5
 FROM ${BUILDER_IMAGE} AS builder
 
 WORKDIR /workspace
