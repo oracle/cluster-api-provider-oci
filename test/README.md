@@ -64,6 +64,18 @@ make test-integration
    scripts/ci-e2e.sh
    ```
 
+### CAPOCI provider upgrade
+
+With the usual E2E environment configured, run the daily storage migration test on its own with:
+
+```bash
+GINKGO_FOCUS='\[ProviderUpgrade\]' scripts/ci-e2e.sh
+```
+
+The focused run creates only the upgrade test's Kind cluster. The two daily Ginkgo invocations share one build of the candidate controller. The first runs the regular specs and deletes the shared Kind cluster before the second starts the upgrade. A failure in either invocation makes the daily job fail. The second invocation writes any requested Ginkgo reports under `$ARTIFACTS/provider-upgrade`. If you retain the shared Kind cluster for debugging, run the upgrade separately after removing it.
+
+The test creates a dedicated Kind management cluster and a self-managed OCI workload with one control-plane node and one worker. It builds the pinned Stage 1 controller and templates from Git, installs them, then upgrades only CAPOCI to the current checkout. It checks storage migration and machine identity through all three served API versions before scaling the workload to two Ready workers. The private test repository uses synthetic provider versions `v1.0.0` and `v1.0.1` for this sequence. A shallow checkout must be able to fetch the pinned bridge commit from its origin.
+
 # For the VCN Peering related tests, the following parameters needs to be set
    ```bash
    export LOCAL_DRG_ID=<The loacl DRG ID which will be used in Local VCN Peering test>

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	. "github.com/onsi/ginkgo/v2"
+	"github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 	infrastructurev1beta1 "github.com/oracle/cluster-api-provider-oci/api/v1beta1"
 	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
@@ -54,6 +56,7 @@ import (
 	"sigs.k8s.io/cluster-api/test/framework"
 	"sigs.k8s.io/cluster-api/test/framework/bootstrap"
 	"sigs.k8s.io/cluster-api/test/framework/clusterctl"
+	kind "sigs.k8s.io/kind/pkg/cluster"
 )
 
 const (
@@ -74,6 +77,9 @@ var (
 
 	// skipCleanup prevents cleanup of test resources e.g. for debug purposes.
 	skipCleanup bool
+
+	providerUpgradeOnly        bool
+	providerUpgradeHandoffPath string
 )
 
 // Test suite global vars
@@ -88,6 +94,9 @@ var (
 	// bootstrapClusterProvider manages provisioning of the the bootstrap cluster to be used for the e2e tests.
 	// Please note that provisioning will be skipped if e2e.use-existing-cluster is provided.
 	bootstrapClusterProvider bootstrap.ClusterProvider
+
+	// sharedKindName is set by the process that creates the shared Kind cluster.
+	sharedKindName string
 
 	// bootstrapClusterProxy allows to interact with the bootstrap cluster to be used for the e2e tests.
 	bootstrapClusterProxy framework.ClusterProxy
@@ -138,6 +147,8 @@ func init() {
 	flag.BoolVar(&usePRArtifacts, "kubetest.use-pr-artifacts", false, "use the build from a PR of the Kubernetes repository")
 	flag.BoolVar(&skipCleanup, "e2e.skip-resource-cleanup", false, "if true, the resource cleanup after tests will be skipped")
 	flag.BoolVar(&useExistingCluster, "e2e.use-existing-cluster", false, "if true, the test uses the current cluster instead of creating a new one (default discovery rules apply)")
+	flag.BoolVar(&providerUpgradeOnly, "e2e.provider-upgrade-only", false, "run only the provider upgrade using its own management cluster")
+	flag.StringVar(&providerUpgradeHandoffPath, "e2e.defer-provider-upgrade", "", "file used by the E2E runner to request a second, upgrade-only invocation")
 	flag.StringVar(&kubetestConfigFilePath, "kubetest.config-file", "", "path to the kubetest configuration file")
 	flag.StringVar(&kubetestRepoListPath, "kubetest.repo-list-path", "", "path to the kubetest repo-list path")
 }
@@ -148,7 +159,57 @@ func TestE2E(t *testing.T) {
 
 	ctrl.SetLogger(klog.Background())
 
-	RunSpecs(t, "capoci-e2e")
+	const suiteName = "capoci-e2e"
+	config, _ := GinkgoConfiguration()
+	phaseFilter := selectProviderUpgradePhase(suiteName)
+	providerUpgradeOnly = phaseFilter == providerUpgradeLabel
+	if phaseFilter != "" && config.LabelFilter != "" {
+		config.LabelFilter = "(" + config.LabelFilter + ") && " + phaseFilter
+	} else if phaseFilter != "" {
+		config.LabelFilter = phaseFilter
+	}
+	RunSpecs(t, suiteName, config)
+
+	if phaseFilter == "!"+providerUpgradeLabel && config.ParallelProcess == 1 {
+		// Kind's Dispose logs deletion errors. Only hand off after the cluster
+		// is actually gone, including when cleanup was deliberately skipped.
+		if sharedKindName != "" {
+			clusters, err := kind.NewProvider().List()
+			if err != nil {
+				t.Fatalf("checking shared Kind cluster cleanup: %v", err)
+			}
+			if slices.Contains(clusters, sharedKindName) {
+				t.Fatalf("shared Kind cluster %q still exists; run the provider upgrade separately after cleanup", sharedKindName)
+			}
+		}
+		if err := os.WriteFile(providerUpgradeHandoffPath, []byte(providerUpgradeLabel+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func selectProviderUpgradePhase(suiteName string) string {
+	if providerUpgradeOnly {
+		return providerUpgradeLabel
+	}
+	// Preview applies the caller's Ginkgo filters without running any setup.
+	selected := PreviewSpecs(suiteName).SpecReports.WithLeafNodeType(types.NodeTypeIt).WithState(types.SpecStatePassed)
+	var upgrades int
+	for _, spec := range selected {
+		if slices.Contains(spec.Labels(), providerUpgradeLabel) {
+			upgrades++
+		}
+	}
+	if upgrades == 0 {
+		return ""
+	}
+	if upgrades == len(selected) {
+		return providerUpgradeLabel
+	}
+	if providerUpgradeHandoffPath == "" {
+		return ""
+	}
+	return "!" + providerUpgradeLabel
 }
 
 // Using a SynchronizedBeforeSuite for controlling how to create resources shared across ParallelNodes (~ginkgo threads).
@@ -156,6 +217,10 @@ func TestE2E(t *testing.T) {
 var _ = SynchronizedBeforeSuite(func() []byte {
 	Expect(configPath).To(BeAnExistingFile(), "Invalid test suite argument. e2e.config should be an existing file.")
 	Expect(os.MkdirAll(artifactFolder, 0755)).To(Succeed(), "Invalid test suite argument. Can't create e2e.artifacts-folder %q", artifactFolder)
+	if providerUpgradeOnly {
+		By("Using the provider upgrade spec's dedicated management cluster")
+		return nil
+	}
 
 	By("Initializing a runtime.Scheme with all the GVK relevant for this test")
 	scheme := initScheme()
@@ -167,6 +232,9 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	clusterctlConfigPath = createClusterctlLocalRepository(e2eConfig, filepath.Join(artifactFolder, "repository"))
 
 	By("Setting up the bootstrap cluster")
+	if !useExistingCluster {
+		sharedKindName = e2eConfig.ManagementClusterName
+	}
 	bootstrapClusterProvider, bootstrapClusterProxy = setupBootstrapCluster(e2eConfig, scheme, useExistingCluster)
 
 	By("Initializing the bootstrap cluster")
@@ -183,6 +251,10 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 }, func(data []byte) {
 	// Before each ParallelNode.
 
+	if providerUpgradeOnly {
+		e2eConfig = loadE2EConfig(configPath)
+		return
+	}
 	parts := strings.Split(string(data), ",")
 	Expect(parts).To(HaveLen(4))
 
@@ -268,8 +340,8 @@ var _ = SynchronizedAfterSuite(func() {
 }, func() {
 	// After all ParallelNodes.
 
-	By("Tearing down the management cluster")
-	if !skipCleanup {
+	if !skipCleanup && !providerUpgradeOnly {
+		By("Tearing down the management cluster")
 		tearDown(bootstrapClusterProvider, bootstrapClusterProxy)
 	}
 })
