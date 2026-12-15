@@ -145,6 +145,7 @@ func renderedCAPOCICRDs(repositoryRoot string) ([]*apiextensionsv1.CustomResourc
 func integrationScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(apiextensionsv1.AddToScheme(scheme))
 	utilruntime.Must(infrastructurev1beta1.AddToScheme(scheme))
 	utilruntime.Must(infrastructurev1beta2.AddToScheme(scheme))
 	utilruntime.Must(infrastructurev1beta3.AddToScheme(scheme))
