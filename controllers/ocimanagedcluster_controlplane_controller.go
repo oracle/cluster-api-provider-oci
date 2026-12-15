@@ -252,6 +252,14 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 			Status: metav1.ConditionTrue,
 			Reason: clusterv1.ReadyReason,
 		})
+		// An update can keep serving the API once the initial kubeconfig is in place.
+		if controlPlane.Status.Initialized {
+			v1beta2conditions.Set(controlPlane, metav1.Condition{
+				Type:   clusterv1.AvailableCondition,
+				Status: metav1.ConditionTrue,
+				Reason: clusterv1.ReadyReason,
+			})
+		}
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	case containerengine.ClusterLifecycleStateActive:
 		controlPlaneScope.Info("Managed control plane is active", "endpoints", okeControlPlane.Endpoints)
@@ -280,6 +288,14 @@ func (r *OCIManagedClusterControlPlaneReconciler) reconcile(ctx context.Context,
 		controlPlaneScope.OCIManagedControlPlane.Status.Ready = true
 		err := controlPlaneScope.ReconcileKubeconfig(ctx, okeControlPlane)
 		if err != nil {
+			if !controlPlane.Status.Initialized {
+				v1beta2conditions.Set(controlPlane, metav1.Condition{
+					Type:    clusterv1.AvailableCondition,
+					Status:  metav1.ConditionFalse,
+					Reason:  infrastructurev1beta2.ControlPlaneKubeconfigSetupFailedReason,
+					Message: "Failed to set up the initial kubeconfig",
+				})
+			}
 			return ctrl.Result{}, err
 		}
 		v1beta2conditions.Set(controlPlane, metav1.Condition{
