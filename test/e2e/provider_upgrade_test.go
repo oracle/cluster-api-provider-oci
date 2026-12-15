@@ -25,11 +25,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	infrav2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
 	infrav3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
+	expinfrav2 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	expinfrav3 "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -37,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/controllers/noderefutil"
 	capi_e2e "sigs.k8s.io/cluster-api/test/e2e"
 	"sigs.k8s.io/cluster-api/test/framework"
 	"sigs.k8s.io/cluster-api/test/framework/clusterctl"
@@ -53,93 +60,32 @@ const (
 	candidateVersion = "v1.0.1"
 )
 
-var _ = Describe("CAPOCI provider upgrade", Label(providerUpgradeLabel), func() {
-	It("preserves an existing workload and scales it after migration to v1beta3 storage [DailyTests] [ProviderUpgrade]", func(ctx SpecContext) {
-		const spec = "provider-upgrade"
-		name := "oci-upgrade-" + util.RandomString(6)
-		config, repo := providerUpgradeRepository(ctx, name)
-		config.ManagementClusterName = name
-		scheme := initScheme()
-		Expect(infrav3.AddToScheme(scheme)).To(Succeed())
-		provider, mgmt := setupBootstrapCluster(config, scheme, false)
-		// Keep the management cluster if workload cleanup fails so that OCI finalizers can retry.
-		workloadClean := true
-		DeferCleanup(func() {
-			if !skipCleanup && workloadClean {
-				tearDown(provider, mgmt)
-			}
-		})
-
-		controllers := config.GetIntervals(spec, "wait-controllers")
-		workers := config.GetIntervals(spec, "wait-worker-nodes")
-		version := config.MustGetVariable(capi_e2e.KubernetesVersion)
-		artifacts := filepath.Join(artifactFolder, name)
-		logs := filepath.Join(artifacts, "clusters", name)
-		By("Installing the bridge CAPOCI controller and v1beta2-storage CRDs")
-		clusterctl.InitManagementClusterAndWatchControllerLogs(ctx, clusterctl.InitManagementClusterAndWatchControllerLogsInput{
-			ClusterProxy:            mgmt,
-			ClusterctlConfigPath:    repo,
-			InfrastructureProviders: []string{"oci:" + bridgeVersion},
-			LogFolder:               logs,
-		}, controllers...)
-		waitForCAPOCIStorage(ctx, mgmt.GetClient(), "v1beta2", controllers)
-
-		ns, cancel, err := setupSpecNamespace(ctx, name, mgmt, artifacts)
-		Expect(err).NotTo(HaveOccurred())
-		result := &clusterctl.ApplyClusterTemplateAndWaitResult{}
-		workloadClean = false
-		DeferCleanup(func(cleanupCtx SpecContext) {
-			dumpSpecResourcesAndCleanup(cleanupCtx, cleanupInput{
-				SpecName: spec, ClusterProxy: mgmt, ClusterctlConfigPath: repo,
-				ArtifactFolder: artifacts, Namespace: ns, CancelWatches: cancel,
-				Cluster: result.Cluster, IntervalsGetter: config.GetIntervals, SkipCleanup: skipCleanup,
-			})
-			workloadClean = true
-		})
-
-		By("Provisioning one kubeadm control plane and one worker using the bridge template")
-		clusterctl.ApplyClusterTemplateAndWait(ctx, clusterctl.ApplyClusterTemplateAndWaitInput{
-			ClusterProxy: mgmt,
-			ConfigCluster: clusterctl.ConfigClusterInput{
-				ClusterctlConfigPath:     repo,
-				KubeconfigPath:           mgmt.GetKubeconfigPath(),
-				LogFolder:                logs,
-				InfrastructureProvider:   "oci:" + bridgeVersion,
-				Namespace:                ns.Name,
-				ClusterName:              name,
-				KubernetesVersion:        version,
-				ControlPlaneMachineCount: ptr.To[int64](1),
-				WorkerMachineCount:       ptr.To[int64](1),
-			},
-			WaitForClusterIntervals:      config.GetIntervals(spec, "wait-cluster"),
-			WaitForControlPlaneIntervals: config.GetIntervals(spec, "wait-control-plane"),
-			WaitForMachineDeployments:    workers,
-		}, result)
+var _ = Describe("CAPOCI provider upgrade", Label(providerUpgradeLabel), Serial, func() {
+	It("preserves and scales a self-managed workload after migration to v1beta3 storage [DailyTests] [ProviderUpgrade]", func(ctx SpecContext) {
+		scenario := newProviderUpgradeScenario(ctx, "oci-upgrade")
+		By("Provisioning one kubeadm control plane and one worker with Phase 1")
+		scenario.provision(ctx, "", clusterctl.ControlPlaneWaiters{})
+		result := scenario.result
 		Expect(result.MachineDeployments).To(HaveLen(1))
-		workload := mgmt.GetWorkloadCluster(ctx, ns.Name, name)
+		mgmt := scenario.mgmt
+		workers := scenario.intervals("wait-worker-nodes")
+		workload := mgmt.GetWorkloadCluster(ctx, result.Cluster.Namespace, result.Cluster.Name)
 		waitForNodes := func(count int) {
 			framework.WaitForNodesReady(ctx, framework.WaitForNodesReadyInput{
-				Lister: workload.GetClient(), KubernetesVersion: version, Count: count, WaitForNodesReady: workers,
+				Lister: workload.GetClient(), KubernetesVersion: scenario.version, Count: count, WaitForNodesReady: workers,
 			})
 		}
 		waitForNodes(2)
 		before := machineIdentities(ctx, mgmt.GetClient(), result.Cluster, "v1beta2")
 		Expect(before).To(HaveLen(2))
 
-		By("Upgrading only CAPOCI and waiting for the CRD migrator")
-		clusterctl.UpgradeManagementClusterAndWait(ctx, clusterctl.UpgradeManagementClusterAndWaitInput{
-			ClusterProxy:            mgmt,
-			ClusterctlConfigPath:    repo,
-			InfrastructureProviders: []string{"oci:" + candidateVersion},
-			LogFolder:               logs,
-		}, controllers...)
-		waitForCAPOCIStorage(ctx, mgmt.GetClient(), "v1beta3", controllers)
+		scenario.upgrade(ctx)
 		waitForInfraProvisioned(ctx, mgmt.GetClient(), result.Cluster, 2, workers...)
 		for _, apiVersion := range []string{"v1beta1", "v1beta2", "v1beta3"} {
 			Expect(machineIdentities(ctx, mgmt.GetClient(), result.Cluster, apiVersion)).To(Equal(before), "machine identity changed through %s", apiVersion)
 		}
 
-		By("Scaling the existing MachineDeployment and waiting for the new worker to be Ready")
+		By("Scaling the existing MachineDeployment and waiting for the new worker")
 		framework.ScaleAndWaitMachineDeployment(ctx, framework.ScaleAndWaitMachineDeploymentInput{
 			ClusterProxy:              mgmt,
 			Cluster:                   result.Cluster,
@@ -155,7 +101,200 @@ var _ = Describe("CAPOCI provider upgrade", Label(providerUpgradeLabel), func() 
 			Expect(after).To(HaveKeyWithValue(uid, identity))
 		}
 	})
+
+	It("preserves and scales an OKE managed workload after migration to v1beta3 storage [DailyTests] [ProviderUpgrade]", func(ctx SpecContext) {
+		scenario := newProviderUpgradeScenario(ctx, "oke-upgrade")
+		By("Provisioning an OKE control plane and one managed worker with Phase 1")
+		scenario.provision(ctx, "managed", clusterctl.ControlPlaneWaiters{
+			WaitForControlPlaneInitialized: func(ctx context.Context, input clusterctl.ApplyCustomClusterTemplateAndWaitInput, result *clusterctl.ApplyCustomClusterTemplateAndWaitResult) {
+				Eventually(func(g Gomega) {
+					controlPlane := &infrav2.OCIManagedControlPlane{}
+					key := client.ObjectKey{Namespace: result.Cluster.Namespace, Name: result.Cluster.Spec.ControlPlaneRef.Name}
+					g.Expect(input.ClusterProxy.GetClient().Get(ctx, key, controlPlane)).To(Succeed())
+					g.Expect(controlPlane.Status.Initialized).To(BeTrue())
+				}, input.WaitForControlPlaneIntervals...).Should(Succeed())
+			},
+			// OCI manages control-plane machines outside the workload cluster.
+			WaitForControlPlaneMachinesReady: func(context.Context, clusterctl.ApplyCustomClusterTemplateAndWaitInput, *clusterctl.ApplyCustomClusterTemplateAndWaitResult) {
+			},
+		})
+		result := scenario.result
+		Expect(result.MachinePools).To(HaveLen(1))
+		pool := result.MachinePools[0]
+		reader := scenario.mgmt.GetClient()
+		namespace := result.Cluster.Namespace
+		controlPlaneKey := client.ObjectKey{Namespace: namespace, Name: result.Cluster.Spec.ControlPlaneRef.Name}
+		poolKey := client.ObjectKey{Namespace: namespace, Name: pool.Spec.Template.Spec.InfrastructureRef.Name}
+
+		controlPlane := &infrav2.OCIManagedControlPlane{}
+		Expect(reader.Get(ctx, controlPlaneKey, controlPlane)).To(Succeed())
+		Expect(controlPlane.Spec.ID).To(HaveValue(Not(BeEmpty())))
+		Expect(controlPlane.Status.Version).To(HaveValue(Not(BeEmpty())))
+		nodePool := &expinfrav2.OCIManagedMachinePool{}
+		Expect(reader.Get(ctx, poolKey, nodePool)).To(Succeed())
+		Expect(nodePool.Spec.ID).To(HaveValue(Not(BeEmpty())))
+		workers := scenario.intervals("wait-machine-pool-nodes")
+		workloadReader := func() client.Reader {
+			return scenario.mgmt.GetWorkloadCluster(ctx, namespace, result.Cluster.Name).GetClient()
+		}
+		waitForReadyManagedNodes(ctx, workloadReader, 1, workers...)
+
+		scenario.upgrade(ctx)
+		By("Verifying the native status and existing OKE resources after the CAPOCI upgrade")
+		Eventually(func(g Gomega) {
+			nativeControlPlane := &infrav3.OCIManagedControlPlane{}
+			g.Expect(reader.Get(ctx, controlPlaneKey, nativeControlPlane)).To(Succeed())
+			g.Expect(nativeControlPlane.Spec.ID).To(Equal(controlPlane.Spec.ID))
+			g.Expect(nativeControlPlane.Spec.Version).To(Equal(controlPlane.Spec.Version))
+			g.Expect(nativeControlPlane.Status.Version).To(Equal(controlPlane.Status.Version))
+			g.Expect(nativeControlPlane.Status.Initialization.ControlPlaneInitialized).To(HaveValue(BeTrue()))
+			g.Expect(meta.IsStatusConditionTrue(nativeControlPlane.Status.Conditions, clusterv1.AvailableCondition)).To(BeTrue())
+
+			nativePool := &expinfrav3.OCIManagedMachinePool{}
+			g.Expect(reader.Get(ctx, poolKey, nativePool)).To(Succeed())
+			g.Expect(nativePool.Spec.ID).To(Equal(nodePool.Spec.ID))
+			g.Expect(nativePool.Status.Initialization.Provisioned).To(HaveValue(BeTrue()))
+		}, workers...).Should(Succeed())
+		waitForReadyManagedNodes(ctx, workloadReader, 1, workers...)
+
+		By("Scaling the existing OKE managed node pool to two workers")
+		framework.ScaleMachinePoolAndWait(ctx, framework.ScaleMachinePoolAndWaitInput{
+			ClusterProxy:              scenario.mgmt,
+			Cluster:                   result.Cluster,
+			Replicas:                  2,
+			MachinePools:              result.MachinePools,
+			WaitForMachinePoolToScale: workers,
+		})
+		waitForReadyManagedNodes(ctx, workloadReader, 2, workers...)
+		scaledPool := &expinfrav3.OCIManagedMachinePool{}
+		Expect(reader.Get(ctx, poolKey, scaledPool)).To(Succeed())
+		Expect(scaledPool.Spec.ID).To(Equal(nodePool.Spec.ID))
+	})
 })
+
+type providerUpgradeScenario struct {
+	config    *clusterctl.E2EConfig
+	repo      string
+	mgmt      framework.ClusterProxy
+	name      string
+	namespace string
+	version   string
+	artifacts string
+	logs      string
+	result    *clusterctl.ApplyClusterTemplateAndWaitResult
+}
+
+const providerUpgradeSpec = "provider-upgrade"
+
+func newProviderUpgradeScenario(ctx SpecContext, prefix string) *providerUpgradeScenario {
+	name := prefix + "-" + util.RandomString(6)
+	config, repo := providerUpgradeRepository(ctx, name)
+	config.ManagementClusterName = name
+	scheme := initScheme()
+	Expect(infrav3.AddToScheme(scheme)).To(Succeed())
+	Expect(expinfrav3.AddToScheme(scheme)).To(Succeed())
+	provider, mgmt := setupBootstrapCluster(config, scheme, false)
+	// Keep the management cluster if workload cleanup fails so OCI finalizers can retry.
+	workloadClean := true
+	DeferCleanup(func() {
+		if !skipCleanup && workloadClean {
+			tearDown(provider, mgmt)
+		}
+	})
+
+	artifacts := filepath.Join(artifactFolder, name)
+	scenario := &providerUpgradeScenario{
+		config: config, repo: repo, mgmt: mgmt, name: name,
+		version:   config.MustGetVariable(capi_e2e.KubernetesVersion),
+		artifacts: artifacts,
+		logs:      filepath.Join(artifacts, "clusters", name),
+		result:    &clusterctl.ApplyClusterTemplateAndWaitResult{},
+	}
+	By("Installing Phase 1 with v1beta2 storage")
+	controllers := scenario.intervals("wait-controllers")
+	clusterctl.InitManagementClusterAndWatchControllerLogs(ctx, clusterctl.InitManagementClusterAndWatchControllerLogsInput{
+		ClusterProxy:            mgmt,
+		ClusterctlConfigPath:    repo,
+		InfrastructureProviders: []string{"oci:" + bridgeVersion},
+		LogFolder:               scenario.logs,
+	}, controllers...)
+	waitForCAPOCIStorage(ctx, mgmt.GetClient(), "v1beta2", controllers)
+
+	ns, cancel, err := setupSpecNamespace(ctx, name, mgmt, artifacts)
+	Expect(err).NotTo(HaveOccurred())
+	scenario.namespace = ns.Name
+	workloadClean = false
+	DeferCleanup(func(cleanupCtx SpecContext) {
+		dumpSpecResourcesAndCleanup(cleanupCtx, cleanupInput{
+			SpecName: providerUpgradeSpec, ClusterProxy: mgmt, ClusterctlConfigPath: repo,
+			ArtifactFolder: artifacts, Namespace: ns, CancelWatches: cancel,
+			Cluster: scenario.result.Cluster, IntervalsGetter: config.GetIntervals, SkipCleanup: skipCleanup,
+		})
+		workloadClean = true
+	})
+	return scenario
+}
+
+func (s *providerUpgradeScenario) intervals(key string) []interface{} {
+	return s.config.GetIntervals(providerUpgradeSpec, key)
+}
+
+func (s *providerUpgradeScenario) provision(ctx SpecContext, flavor string, waiters clusterctl.ControlPlaneWaiters) {
+	clusterctl.ApplyClusterTemplateAndWait(ctx, clusterctl.ApplyClusterTemplateAndWaitInput{
+		ClusterProxy: s.mgmt,
+		ConfigCluster: clusterctl.ConfigClusterInput{
+			ClusterctlConfigPath:     s.repo,
+			KubeconfigPath:           s.mgmt.GetKubeconfigPath(),
+			LogFolder:                s.logs,
+			InfrastructureProvider:   "oci:" + bridgeVersion,
+			Namespace:                s.namespace,
+			ClusterName:              s.name,
+			Flavor:                   flavor,
+			KubernetesVersion:        s.version,
+			ControlPlaneMachineCount: ptr.To[int64](1),
+			WorkerMachineCount:       ptr.To[int64](1),
+		},
+		WaitForClusterIntervals:      s.intervals("wait-cluster"),
+		WaitForControlPlaneIntervals: s.intervals("wait-control-plane"),
+		WaitForMachineDeployments:    s.intervals("wait-worker-nodes"),
+		WaitForMachinePools:          s.intervals("wait-machine-pool-nodes"),
+		ControlPlaneWaiters:          waiters,
+	}, s.result)
+}
+
+func (s *providerUpgradeScenario) upgrade(ctx SpecContext) {
+	By("Upgrading only CAPOCI while observing legacy admission")
+	controllers := s.intervals("wait-controllers")
+	observeLegacyAdmissionDuringUpgrade(ctx, s.mgmt.GetClient(), s.namespace, s.artifacts, controllers, func() {
+		clusterctl.UpgradeManagementClusterAndWait(ctx, clusterctl.UpgradeManagementClusterAndWaitInput{
+			ClusterProxy:            s.mgmt,
+			ClusterctlConfigPath:    s.repo,
+			InfrastructureProviders: []string{"oci:" + candidateVersion},
+			LogFolder:               s.logs,
+		}, controllers...)
+	})
+	waitForCAPOCIStorage(ctx, s.mgmt.GetClient(), "v1beta3", controllers)
+}
+
+func waitForReadyManagedNodes(ctx context.Context, getReader func() client.Reader, count int, intervals ...interface{}) {
+	var reader client.Reader
+	Eventually(func(g Gomega) {
+		if reader == nil {
+			reader = getReader()
+		}
+		nodes := &corev1.NodeList{}
+		err := reader.List(ctx, nodes)
+		if err != nil && (apierrors.IsUnauthorized(err) || strings.Contains(strings.ToLower(err.Error()), "unauthorized")) {
+			reader = nil
+		}
+		g.Expect(err).To(Succeed())
+		g.Expect(nodes.Items).To(HaveLen(count))
+		for i := range nodes.Items {
+			node := &nodes.Items[i]
+			g.Expect(noderefutil.IsNodeReady(node)).To(BeTrue(), "node %s", node.Name)
+		}
+	}, intervals...).Should(Succeed())
+}
 
 // Build a separate repository only when this spec is selected. The suite's shared
 // management cluster and repository may be in use by other Ginkgo processes.
@@ -185,6 +324,7 @@ func providerUpgradeRepository(ctx context.Context, name string) (*clusterctl.E2
 			Files: []clusterctl.Files{
 				{SourcePath: filepath.Join(dir, "metadata.yaml"), TargetName: "metadata.yaml"},
 				{SourcePath: filepath.Join(dir, "cluster-template.yaml"), TargetName: "cluster-template.yaml"},
+				{SourcePath: filepath.Join(dir, "cluster-template-managed.yaml"), TargetName: "cluster-template-managed.yaml"},
 			},
 		}
 		provider.Versions = []clusterctl.ProviderVersionSource{candidate, bridge}
@@ -206,7 +346,11 @@ func waitForCAPOCIStorage(ctx context.Context, reader client.Reader, version str
 			g.Expect(crd.Status.StoredVersions).To(ConsistOf(version), crd.Name)
 			migrated = append(migrated, crd.Spec.Names.Kind)
 		}
-		g.Expect(migrated).To(ContainElements("OCICluster", "OCIMachine", "OCIMachineTemplate"))
+		g.Expect(migrated).To(ConsistOf(
+			"OCICluster", "OCIClusterTemplate", "OCIMachine", "OCIMachineTemplate",
+			"OCIManagedCluster", "OCIManagedClusterTemplate", "OCIManagedControlPlane", "OCIManagedControlPlaneTemplate",
+			"OCIMachinePool", "OCIMachinePoolMachine", "OCIManagedMachinePool", "OCIManagedMachinePoolTemplate", "OCIVirtualMachinePool",
+		))
 	}, intervals...).Should(Succeed())
 }
 
