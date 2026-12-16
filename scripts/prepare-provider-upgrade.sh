@@ -20,6 +20,7 @@ kustomize=${CAPI_KUSTOMIZE_PATH:-"$root/hack/tools/bin/kustomize"}
 make -C "$worktree" docker-build CONTROLLER_IMG=localhost/capoci-e2e-bridge ARCH="$arch" TAG="$revision" PULL_POLICY=IfNotPresent
 "$kustomize" build "$worktree/config/default" > "$output/components.yaml"
 "$kustomize" build "$worktree/test/e2e/data/infrastructure-oci/v1beta2/cluster-template" --load-restrictor LoadRestrictionsNone > "$output/cluster-template.yaml"
+"$kustomize" build "$worktree/test/e2e/data/infrastructure-oci/v1beta2/cluster-template-machine-pool" --load-restrictor LoadRestrictionsNone > "$output/cluster-template-machine-pool.yaml"
 # The regular Phase 1 managed template tests two pools. The upgrade case needs
 # only the first pool, leaving the regular template reusable without changes.
 managed_overlay="$worktree/test/e2e/data/infrastructure-oci/v1beta2/provider-upgrade-managed"

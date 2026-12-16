@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/cluster-api/test/framework"
 	"sigs.k8s.io/cluster-api/test/framework/clusterctl"
 	"sigs.k8s.io/cluster-api/util"
+	"sigs.k8s.io/cluster-api/util/labels/format"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -100,6 +101,90 @@ var _ = Describe("CAPOCI provider upgrade", Label(providerUpgradeLabel), Serial,
 		for uid, identity := range before {
 			Expect(after).To(HaveKeyWithValue(uid, identity))
 		}
+	})
+
+	It("preserves and scales an OCI Compute instance pool after migration to v1beta3 storage [DailyTests] [ProviderUpgrade]", func(ctx SpecContext) {
+		scenario := newProviderUpgradeScenario(ctx, "pool-upgrade")
+		By("Provisioning one kubeadm control plane and one OCI Compute pool worker with Phase 1")
+		scenario.provision(ctx, "machine-pool", clusterctl.ControlPlaneWaiters{})
+		result := scenario.result
+		Expect(result.MachinePools).To(HaveLen(1))
+		Expect(result.MachineDeployments).To(BeEmpty())
+		pool := result.MachinePools[0]
+		reader := scenario.mgmt.GetClient()
+		poolKey := client.ObjectKey{Namespace: pool.Namespace, Name: pool.Spec.Template.Spec.InfrastructureRef.Name}
+		memberSelector := client.MatchingLabels{
+			clusterv1.ClusterNameLabel:     result.Cluster.Name,
+			clusterv1.MachinePoolNameLabel: format.MustFormatValue(pool.Name),
+		}
+		workers := scenario.intervals("wait-machine-pool-nodes")
+		workload := scenario.mgmt.GetWorkloadCluster(ctx, result.Cluster.Namespace, result.Cluster.Name)
+		waitForNodes := func(count int) {
+			framework.WaitForNodesReady(ctx, framework.WaitForNodesReadyInput{
+				Lister: workload.GetClient(), KubernetesVersion: scenario.version, Count: count, WaitForNodesReady: workers,
+			})
+		}
+		waitForNodes(2)
+
+		legacyPool := &expinfrav2.OCIMachinePool{}
+		legacyMembers := &expinfrav2.OCIMachinePoolMachineList{}
+		Eventually(func(g Gomega) {
+			g.Expect(reader.Get(ctx, poolKey, legacyPool)).To(Succeed())
+			g.Expect(legacyPool.Spec.OCID).To(HaveValue(Not(BeEmpty())))
+			g.Expect(legacyPool.Status.Ready).To(BeTrue())
+			g.Expect(reader.List(ctx, legacyMembers, client.InNamespace(pool.Namespace), memberSelector)).To(Succeed())
+			g.Expect(legacyMembers.Items).To(HaveLen(1))
+			g.Expect(legacyMembers.Items[0].Spec.OCID).To(HaveValue(Not(BeEmpty())))
+			g.Expect(legacyMembers.Items[0].Status.Ready).To(BeTrue())
+		}, workers...).Should(Succeed())
+		originalMember := &legacyMembers.Items[0]
+		originalInstanceID := *originalMember.Spec.OCID
+		originalMemberUID := originalMember.UID
+
+		waitForPoolReady := func(count int) {
+			Eventually(func(g Gomega) {
+				nativePool := &expinfrav3.OCIMachinePool{}
+				g.Expect(reader.Get(ctx, poolKey, nativePool)).To(Succeed())
+				g.Expect(nativePool.DeletionTimestamp.IsZero()).To(BeTrue(), "pool %s is marked for deletion", nativePool.Name)
+				g.Expect(nativePool.UID).To(Equal(legacyPool.UID))
+				g.Expect(nativePool.Spec.OCID).To(Equal(legacyPool.Spec.OCID))
+				g.Expect(nativePool.Status.Replicas).To(Equal(int32(count)))
+				g.Expect(nativePool.Status.Ready).To(BeTrue())
+				g.Expect(nativePool.Status.Initialization.Provisioned).To(HaveValue(BeTrue()))
+				g.Expect(meta.IsStatusConditionTrue(nativePool.Status.Conditions, clusterv1.ReadyCondition)).To(BeTrue(), "pool conditions: %+v", nativePool.Status.Conditions)
+
+				members := &expinfrav3.OCIMachinePoolMachineList{}
+				g.Expect(reader.List(ctx, members, client.InNamespace(pool.Namespace), memberSelector)).To(Succeed())
+				g.Expect(members.Items).To(HaveLen(count))
+				instances := make(map[string]types.UID, count)
+				for i := range members.Items {
+					member := &members.Items[i]
+					g.Expect(member.DeletionTimestamp.IsZero()).To(BeTrue(), "member %s is marked for deletion", member.Name)
+					g.Expect(member.Spec.OCID).To(HaveValue(Not(BeEmpty())))
+					g.Expect(member.Status.Initialization.Provisioned).To(HaveValue(BeTrue()))
+					g.Expect(meta.IsStatusConditionTrue(member.Status.Conditions, clusterv1.ReadyCondition)).To(BeTrue(), "member %s conditions: %+v", member.Name, member.Status.Conditions)
+					instances[*member.Spec.OCID] = member.UID
+				}
+				g.Expect(instances).To(HaveLen(count))
+				g.Expect(instances).To(HaveKeyWithValue(originalInstanceID, originalMemberUID))
+			}, workers...).Should(Succeed())
+		}
+
+		scenario.upgrade(ctx)
+		By("Checking that the Compute instance pool and original member survived the upgrade")
+		waitForPoolReady(1)
+		waitForNodes(2)
+
+		By("Scaling the existing OCI Compute instance pool to two workers")
+		framework.ScaleMachinePoolAndWait(ctx, framework.ScaleMachinePoolAndWaitInput{
+			ClusterProxy:              scenario.mgmt,
+			Cluster:                   result.Cluster,
+			Replicas:                  2,
+			MachinePools:              result.MachinePools,
+			WaitForMachinePoolToScale: workers,
+		})
+		waitForNodes(3)
+		waitForPoolReady(2)
 	})
 
 	It("preserves and scales an OKE managed workload after migration to v1beta3 storage [DailyTests] [ProviderUpgrade]", func(ctx SpecContext) {
@@ -240,7 +325,7 @@ func (s *providerUpgradeScenario) intervals(key string) []interface{} {
 }
 
 func (s *providerUpgradeScenario) provision(ctx SpecContext, flavor string, waiters clusterctl.ControlPlaneWaiters) {
-	clusterctl.ApplyClusterTemplateAndWait(ctx, clusterctl.ApplyClusterTemplateAndWaitInput{
+	input := clusterctl.ApplyClusterTemplateAndWaitInput{
 		ClusterProxy: s.mgmt,
 		ConfigCluster: clusterctl.ConfigClusterInput{
 			ClusterctlConfigPath:     s.repo,
@@ -259,7 +344,11 @@ func (s *providerUpgradeScenario) provision(ctx SpecContext, flavor string, wait
 		WaitForMachineDeployments:    s.intervals("wait-worker-nodes"),
 		WaitForMachinePools:          s.intervals("wait-machine-pool-nodes"),
 		ControlPlaneWaiters:          waiters,
-	}, s.result)
+	}
+	if flavor == "machine-pool" {
+		input.CNIManifestPath = s.config.MustGetVariable(capi_e2e.CNIPath)
+	}
+	clusterctl.ApplyClusterTemplateAndWait(ctx, input, s.result)
 }
 
 func (s *providerUpgradeScenario) upgrade(ctx SpecContext) {
@@ -324,6 +413,7 @@ func providerUpgradeRepository(ctx context.Context, name string) (*clusterctl.E2
 			Files: []clusterctl.Files{
 				{SourcePath: filepath.Join(dir, "metadata.yaml"), TargetName: "metadata.yaml"},
 				{SourcePath: filepath.Join(dir, "cluster-template.yaml"), TargetName: "cluster-template.yaml"},
+				{SourcePath: filepath.Join(dir, "cluster-template-machine-pool.yaml"), TargetName: "cluster-template-machine-pool.yaml"},
 				{SourcePath: filepath.Join(dir, "cluster-template-managed.yaml"), TargetName: "cluster-template-managed.yaml"},
 			},
 		}
