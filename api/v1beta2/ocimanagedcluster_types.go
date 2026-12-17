@@ -79,6 +79,7 @@ type OCIManagedClusterSpec struct {
 }
 
 // OCIManagedClusterStatus defines the observed state of OCICluster
+// +k8s:conversion-gen=false
 type OCIManagedClusterStatus struct {
 	// +optional
 	FailureDomains clusterv1beta1.FailureDomains `json:"failureDomains,omitempty"`
@@ -88,11 +89,23 @@ type OCIManagedClusterStatus struct {
 	// NetworkSpec encapsulates all things related to OCI network.
 	// +optional
 	Conditions clusterv1beta1.Conditions `json:"conditions,omitempty"`
+
+	// V1Beta2 groups the fields used for the CAPI v1beta2 contract transition.
+	// +optional
+	V1Beta2 *OCIManagedClusterV1Beta2Status `json:"v1beta2,omitempty"`
+}
+
+// OCIManagedClusterV1Beta2Status groups the standard conditions used during the CAPI v1beta2 contract transition.
+type OCIManagedClusterV1Beta2Status struct {
+	// Conditions represents the observations of the resource's current state.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
-// +kubebuilder:storageversion
 
 // OCIManagedCluster is the Schema for the ocimanagedclusters API.
 type OCIManagedCluster struct {
@@ -104,7 +117,6 @@ type OCIManagedCluster struct {
 }
 
 //+kubebuilder:object:root=true
-// +kubebuilder:storageversion
 
 // OCIManagedClusterList contains a list of OCIManagedCluster.
 type OCIManagedClusterList struct {
@@ -125,4 +137,20 @@ func (c *OCIManagedCluster) SetConditions(conditions clusterv1beta1.Conditions) 
 
 func init() {
 	SchemeBuilder.Register(&OCIManagedCluster{}, &OCIManagedClusterList{})
+}
+
+// GetV1Beta2Conditions returns the standard conditions for this object.
+func (c *OCIManagedCluster) GetV1Beta2Conditions() []metav1.Condition {
+	if c.Status.V1Beta2 == nil {
+		return nil
+	}
+	return c.Status.V1Beta2.Conditions
+}
+
+// SetV1Beta2Conditions sets the standard conditions for this object.
+func (c *OCIManagedCluster) SetV1Beta2Conditions(conditions []metav1.Condition) {
+	if c.Status.V1Beta2 == nil {
+		c.Status.V1Beta2 = &OCIManagedClusterV1Beta2Status{}
+	}
+	c.Status.V1Beta2.Conditions = conditions
 }

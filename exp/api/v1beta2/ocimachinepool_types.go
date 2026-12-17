@@ -220,6 +220,7 @@ type InstanceSourceViaImageConfig struct {
 }
 
 // OCIMachinePoolStatus defines the observed state of OCIMachinePool
+// +k8s:conversion-gen=false
 type OCIMachinePoolStatus struct {
 	// Ready is true when the provider resource is ready.
 	// +optional
@@ -240,11 +241,23 @@ type OCIMachinePoolStatus struct {
 	// InfrastructureMachineKind is the kind of the infrastructure resources behind MachinePool Machines.
 	// +optional
 	InfrastructureMachineKind string `json:"infrastructureMachineKind,omitempty"`
+
+	// V1Beta2 groups the fields used for the CAPI v1beta2 contract transition.
+	// +optional
+	V1Beta2 *OCIMachinePoolV1Beta2Status `json:"v1beta2,omitempty"`
+}
+
+// OCIMachinePoolV1Beta2Status groups the standard conditions used during the CAPI v1beta2 contract transition.
+type OCIMachinePoolV1Beta2Status struct {
+	// Conditions represents the observations of the resource's current state.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
-// +kubebuilder:storageversion
 
 type OCIMachinePool struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -255,7 +268,6 @@ type OCIMachinePool struct {
 }
 
 // +kubebuilder:object:root=true
-// +kubebuilder:storageversion
 
 // OCIMachinePoolList contains a list of OCIMachinePool.
 type OCIMachinePoolList struct {
@@ -276,4 +288,20 @@ func (m *OCIMachinePool) SetConditions(conditions clusterv1beta1.Conditions) {
 
 func init() {
 	SchemeBuilder.Register(&OCIMachinePool{}, &OCIMachinePoolList{})
+}
+
+// GetV1Beta2Conditions returns the standard conditions for this object.
+func (c *OCIMachinePool) GetV1Beta2Conditions() []metav1.Condition {
+	if c.Status.V1Beta2 == nil {
+		return nil
+	}
+	return c.Status.V1Beta2.Conditions
+}
+
+// SetV1Beta2Conditions sets the standard conditions for this object.
+func (c *OCIMachinePool) SetV1Beta2Conditions(conditions []metav1.Condition) {
+	if c.Status.V1Beta2 == nil {
+		c.Status.V1Beta2 = &OCIMachinePoolV1Beta2Status{}
+	}
+	c.Status.V1Beta2.Conditions = conditions
 }

@@ -23,20 +23,20 @@ import (
 
 	"github.com/golang/mock/gomock"
 	. "github.com/onsi/gomega"
-	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/ociutil"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
 	"github.com/oracle/cluster-api-provider-oci/cloud/services/containerengine/mock_containerengine"
-	infrav2exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	infrav3exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	oke "github.com/oracle/oci-go-sdk/v65/containerengine"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
-	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -108,7 +108,7 @@ func TestManagedMachinePoolReconciliation(t *testing.T) {
 			defer teardown(t, g)
 			setup(t, g)
 
-			client := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(tc.objects...).Build()
+			client := fake.NewClientBuilder().WithStatusSubresource(&infrav3exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(tc.objects...).WithStatusSubresource(tc.objects...).Build()
 			r = OCIManagedMachinePoolReconciler{
 				Client:         client,
 				Scheme:         testScheme(),
@@ -144,7 +144,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 		r                     OCIManagedMachinePoolReconciler
 		mockCtrl              *gomock.Controller
 		recorder              *record.FakeRecorder
-		ociManagedMachinePool *infrav2exp.OCIManagedMachinePool
+		ociManagedMachinePool *infrav3exp.OCIManagedMachinePool
 		okeClient             *mock_containerengine.MockClient
 		ms                    *scope.ManagedMachinePoolScope
 		k8sClient             client.WithWatch
@@ -157,17 +157,17 @@ func TestNormalReconciliationFunction(t *testing.T) {
 	setup := func(t *testing.T, g *WithT) {
 		var err error
 		mockCtrl = gomock.NewController(t)
-		k8sClient = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(getSecret()).Build(), interceptor.Funcs{})
+		k8sClient = interceptor.NewClient(fake.NewClientBuilder().WithStatusSubresource(&infrav3exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(getSecret()).Build(), interceptor.Funcs{})
 		okeClient = mock_containerengine.NewMockClient(mockCtrl)
 		machinePool := getMachinePool()
 		ociManagedMachinePool = getOCIManagedMachinePool()
 		ociCluster := getOCIManagedClusterWithOwner()
-		ociManagedControlPlane := infrastructurev1beta2.OCIManagedControlPlane{
-			Spec: infrastructurev1beta2.OCIManagedControlPlaneSpec{
+		ociManagedControlPlane := infrastructurev1beta3.OCIManagedControlPlane{
+			Spec: infrastructurev1beta3.OCIManagedControlPlaneSpec{
 				ID: common.String("cluster-id"),
 			},
-			Status: infrastructurev1beta2.OCIManagedControlPlaneStatus{
-				Ready: true,
+			Status: infrastructurev1beta3.OCIManagedControlPlaneStatus{
+				Initialization: infrastructurev1beta3.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: common.Bool(true)},
 			},
 		}
 		ms, err = scope.NewManagedMachinePoolScope(scope.ManagedMachinePoolScopeParams{
@@ -201,21 +201,45 @@ func TestNormalReconciliationFunction(t *testing.T) {
 		validate                func(g *WithT, t *test)
 		expectedFailureMessages []string
 		expectedError           string
-		createPoolMachines      []infrav2exp.OCIMachinePoolMachine
+		createPoolMachines      []infrav3exp.OCIMachinePoolMachine
 		deletePoolMachines      []clusterv1.Machine
 	}
+	waitingTest := func(name string, infrastructureProvisioned, controlPlaneReady bool) test {
+		return test{
+			name: name,
+			testSpecificSetup: func(_ *test, poolScope *scope.ManagedMachinePoolScope, _ *mock_containerengine.MockClient) {
+				poolScope.Cluster.Status.Initialization.InfrastructureProvisioned = common.Bool(infrastructureProvisioned)
+				poolScope.OCIManagedControlPlane.Status.Initialization.ControlPlaneInitialized = common.Bool(controlPlaneReady)
+				pool := poolScope.OCIManagedMachinePool
+				pool.Status.Ready = true
+				v1beta1conditions.MarkTrue(pool, infrav3exp.NodePoolReadyCondition)
+				conditions.Set(pool, metav1.Condition{
+					Type:   string(infrav3exp.NodePoolReadyCondition),
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.ReadyReason,
+				})
+			},
+			validate: func(g *WithT, _ *test) {
+				g.Expect(ociManagedMachinePool.Status.Ready).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(ociManagedMachinePool, infrav3exp.NodePoolReadyCondition)).To(BeTrue())
+				g.Expect(conditions.IsTrue(ociManagedMachinePool, string(infrav3exp.NodePoolReadyCondition))).To(BeTrue())
+			},
+		}
+	}
 	tests := []test{
+		waitingTest("preserves readiness while waiting for infrastructure", false, true),
+		waitingTest("preserves readiness while waiting for control plane", true, false),
 		{
 			name:               "node pool in creating state",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityInfo, infrav2exp.NodePoolNotReadyReason}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityInfo, infrav3exp.NodePoolNotReadyReason}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
-				t.createPoolMachines = make([]infrav2exp.OCIMachinePoolMachine, 0)
-				r.Client = interceptor.NewClient(fake.NewClientBuilder().WithObjects(getSecret()).Build(), interceptor.Funcs{
+				t.createPoolMachines = make([]infrav3exp.OCIMachinePoolMachine, 0)
+				r.Client = interceptor.NewClient(fake.NewClientBuilder().WithStatusSubresource(&infrav3exp.OCIMachinePoolMachine{}).WithObjects(getSecret()).Build(), interceptor.Funcs{
 					Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-						m := obj.(*infrav2exp.OCIMachinePoolMachine)
+						m := obj.(*infrav3exp.OCIMachinePoolMachine)
 						t.createPoolMachines = append(t.createPoolMachines, *m)
-						return nil
+						return client.Create(ctx, obj, opts...)
 					},
 				})
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
@@ -237,7 +261,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			validate: func(g *WithT, t *test) {
 				g.Expect(len(t.createPoolMachines)).To(Equal(1))
 				machine := t.createPoolMachines[0]
-				g.Expect(machine.Spec.MachineType).To(Equal(infrav2exp.Managed))
+				g.Expect(machine.Spec.MachineType).To(Equal(infrav3exp.Managed))
 				g.Expect(*machine.Spec.InstanceName).To(Equal("name-1"))
 				g.Expect(*machine.Spec.ProviderID).To(Equal("id-1"))
 				g.Expect(*machine.Spec.OCID).To(Equal("id-1"))
@@ -246,10 +270,10 @@ func TestNormalReconciliationFunction(t *testing.T) {
 		{
 			name:               "delete unwanted machinepool machine",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityInfo, infrav2exp.NodePoolNotReadyReason}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityInfo, infrav3exp.NodePoolNotReadyReason}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
-				t.createPoolMachines = make([]infrav2exp.OCIMachinePoolMachine, 0)
-				fakeClient := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav2exp.OCIMachinePoolMachine{
+				t.createPoolMachines = make([]infrav3exp.OCIMachinePoolMachine, 0)
+				fakeClient := fake.NewClientBuilder().WithStatusSubresource(&infrav3exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(&infrav3exp.OCIMachinePoolMachine{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test",
 						Namespace: "test",
@@ -265,11 +289,11 @@ func TestNormalReconciliationFunction(t *testing.T) {
 							},
 						},
 					},
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-2"),
 						InstanceName: common.String("name-2"),
 						ProviderID:   common.String("id-2"),
-						MachineType:  infrav2exp.Managed,
+						MachineType:  infrav3exp.Managed,
 					},
 				}, &clusterv1.Machine{
 					ObjectMeta: metav1.ObjectMeta{
@@ -285,9 +309,9 @@ func TestNormalReconciliationFunction(t *testing.T) {
 				t.deletePoolMachines = make([]clusterv1.Machine, 0)
 				r.Client = interceptor.NewClient(fakeClient, interceptor.Funcs{
 					Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-						m := obj.(*infrav2exp.OCIMachinePoolMachine)
+						m := obj.(*infrav3exp.OCIMachinePoolMachine)
 						t.createPoolMachines = append(t.createPoolMachines, *m)
-						return nil
+						return client.Create(ctx, obj, opts...)
 					},
 					Delete: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 						m := obj.(*clusterv1.Machine)
@@ -314,7 +338,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			validate: func(g *WithT, t *test) {
 				g.Expect(len(t.createPoolMachines)).To(Equal(1))
 				createMachine := t.createPoolMachines[0]
-				g.Expect(createMachine.Spec.MachineType).To(Equal(infrav2exp.Managed))
+				g.Expect(createMachine.Spec.MachineType).To(Equal(infrav3exp.Managed))
 				g.Expect(*createMachine.Spec.InstanceName).To(Equal("name-1"))
 				g.Expect(*createMachine.Spec.ProviderID).To(Equal("id-1"))
 				g.Expect(*createMachine.Spec.OCID).To(Equal("id-1"))
@@ -330,7 +354,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			name:               "node pool create",
 			errorExpected:      false,
 			expectedEvent:      "Created new Node Pool: test",
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityInfo, infrav2exp.NodePoolNotReadyReason}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityInfo, infrav3exp.NodePoolNotReadyReason}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				ociManagedMachinePool.Spec.ID = nil
 				okeClient.EXPECT().ListNodePools(gomock.Any(), gomock.Any()).
@@ -359,7 +383,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 		{
 			name:               "node pool is created, no update",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -418,7 +442,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 		{
 			name:               "node pool in created, update",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -481,7 +505,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			errorExpected:      true,
 			expectedError:      "failed to update Node Pool: maxPodsPerNode 110 exceeds the shape capacity of 31",
 			expectedEvent:      "Warning ReconcileError failed to update Node Pool: maxPodsPerNode 110 exceeds the shape capacity of 31",
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				machinePoolScope.OCIManagedMachinePool.Spec.NodePoolNodeConfig.NodePoolPodNetworkOptionDetails.VcnIpNativePodNetworkOptions.MaxPodsPerNode = common.Int(110)
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Any()).Return(oke.GetNodePoolResponse{
@@ -507,7 +531,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			name:                    "node pool in error state",
 			errorExpected:           true,
 			expectedFailureMessages: []string{"test error!", "Node Pool status FAILED is unexpected"},
-			conditionAssertion:      []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityError, infrav2exp.NodePoolProvisionFailedReason}},
+			conditionAssertion:      []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityError, infrav3exp.NodePoolProvisionFailedReason}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -532,6 +556,14 @@ func TestNormalReconciliationFunction(t *testing.T) {
 			name:          "node pool in update state",
 			errorExpected: false,
 			testSpecificSetup: func(t *test, machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
+				pool := machinePoolScope.OCIManagedMachinePool
+				pool.Status.Ready = true
+				v1beta1conditions.MarkTrue(pool, infrav3exp.NodePoolReadyCondition)
+				conditions.Set(pool, metav1.Condition{
+					Type:   string(infrav3exp.NodePoolReadyCondition),
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.ReadyReason,
+				})
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
 				})).
@@ -542,6 +574,12 @@ func TestNormalReconciliationFunction(t *testing.T) {
 							FreeformTags:   tags,
 						},
 					}, nil)
+			},
+			validate: func(g *WithT, _ *test) {
+				g.Expect(ociManagedMachinePool.Status.NodepoolLifecycleState).To(Equal(string(oke.NodePoolLifecycleStateUpdating)))
+				g.Expect(ociManagedMachinePool.Status.Ready).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(ociManagedMachinePool, infrav3exp.NodePoolReadyCondition)).To(BeTrue())
+				g.Expect(conditions.IsTrue(ociManagedMachinePool, string(infrav3exp.NodePoolReadyCondition))).To(BeTrue())
 			},
 		},
 	}
@@ -569,7 +607,7 @@ func TestNormalReconciliationFunction(t *testing.T) {
 				g.Eventually(recorder.Events).Should(Receive(ContainSubstring(tc.expectedEvent)))
 			}
 			if len(tc.expectedFailureMessages) > 0 {
-				g.Expect(tc.expectedFailureMessages).To(Equal(ms.OCIManagedMachinePool.Status.FailureMessages))
+				g.Expect(tc.expectedFailureMessages).To(Equal(ms.OCIManagedMachinePool.Status.Deprecated.V1Beta1.FailureMessages))
 			}
 			if tc.validate != nil {
 				tc.validate(g, &tc)
@@ -583,7 +621,7 @@ func TestDeletionFunction(t *testing.T) {
 		r                     OCIManagedMachinePoolReconciler
 		mockCtrl              *gomock.Controller
 		recorder              *record.FakeRecorder
-		ociManagedMachinePool *infrav2exp.OCIManagedMachinePool
+		ociManagedMachinePool *infrav3exp.OCIManagedMachinePool
 		okeClient             *mock_containerengine.MockClient
 		ms                    *scope.ManagedMachinePoolScope
 	)
@@ -595,17 +633,22 @@ func TestDeletionFunction(t *testing.T) {
 	setup := func(t *testing.T, g *WithT) {
 		var err error
 		mockCtrl = gomock.NewController(t)
-		client := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(getSecret()).Build()
+		client := fake.NewClientBuilder().WithStatusSubresource(&infrav3exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(getSecret()).Build()
 		okeClient = mock_containerengine.NewMockClient(mockCtrl)
 		machinePool := getMachinePool()
 		ociManagedMachinePool = getOCIManagedMachinePool()
+		conditions.Set(ociManagedMachinePool, metav1.Condition{
+			Type:   string(infrav3exp.NodePoolReadyCondition),
+			Status: metav1.ConditionTrue,
+			Reason: clusterv1.ReadyReason,
+		})
 		ociCluster := getOCIManagedClusterWithOwner()
-		ociManagedControlPlane := infrastructurev1beta2.OCIManagedControlPlane{
-			Spec: infrastructurev1beta2.OCIManagedControlPlaneSpec{
+		ociManagedControlPlane := infrastructurev1beta3.OCIManagedControlPlane{
+			Spec: infrastructurev1beta3.OCIManagedControlPlaneSpec{
 				ID: common.String("cluster-id"),
 			},
-			Status: infrastructurev1beta2.OCIManagedControlPlaneStatus{
-				Ready: true,
+			Status: infrastructurev1beta3.OCIManagedControlPlaneStatus{
+				Initialization: infrastructurev1beta3.OCIManagedControlPlaneInitializationStatus{ControlPlaneInitialized: common.Bool(true)},
 			},
 		}
 		ms, err = scope.NewManagedMachinePoolScope(scope.ManagedMachinePoolScopeParams{
@@ -637,11 +680,12 @@ func TestDeletionFunction(t *testing.T) {
 		conditionAssertion      []conditionAssertion
 		testSpecificSetup       func(machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient)
 		expectedFailureMessages []string
+		expectNotFound          bool
 	}{
 		{
 			name:               "node pool to be deleted",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityWarning, infrav2exp.NodePoolDeletionInProgress}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityWarning, infrav3exp.NodePoolDeletionInProgress}},
 			testSpecificSetup: func(machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -661,8 +705,9 @@ func TestDeletionFunction(t *testing.T) {
 		},
 		{
 			name:               "node pool not found",
+			expectNotFound:     true,
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolNotFoundReason, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolNotFoundReason, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -672,8 +717,9 @@ func TestDeletionFunction(t *testing.T) {
 		},
 		{
 			name:               "node pool ",
+			expectNotFound:     true,
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolNotFoundReason, corev1.ConditionTrue, "", ""}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolNotFoundReason, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -684,7 +730,7 @@ func TestDeletionFunction(t *testing.T) {
 		{
 			name:               "node pool deleting",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityWarning, infrav2exp.NodePoolDeletionInProgress}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityWarning, infrav3exp.NodePoolDeletionInProgress}},
 			testSpecificSetup: func(machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -701,7 +747,7 @@ func TestDeletionFunction(t *testing.T) {
 		{
 			name:               "node pool deleted",
 			errorExpected:      false,
-			conditionAssertion: []conditionAssertion{{infrav2exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1beta1.ConditionSeverityWarning, infrav2exp.NodePoolDeletedReason}},
+			conditionAssertion: []conditionAssertion{{infrav3exp.NodePoolReadyCondition, corev1.ConditionFalse, clusterv1.ConditionSeverityWarning, infrav3exp.NodePoolDeletedReason}},
 			testSpecificSetup: func(machinePoolScope *scope.ManagedMachinePoolScope, okeClient *mock_containerengine.MockClient) {
 				okeClient.EXPECT().GetNodePool(gomock.Any(), gomock.Eq(oke.GetNodePoolRequest{
 					NodePoolId: common.String("test"),
@@ -725,6 +771,13 @@ func TestDeletionFunction(t *testing.T) {
 			tc.testSpecificSetup(ms, okeClient)
 			ctx := context.Background()
 			_, err := r.reconcileDelete(ctx, ms)
+			if tc.expectNotFound {
+				condition := conditions.Get(ociManagedMachinePool, string(infrav3exp.NodePoolReadyCondition))
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(condition.Reason).To(Equal(infrav3exp.NodePoolNotFoundReason))
+				g.Expect(conditions.Get(ociManagedMachinePool, infrav3exp.NodePoolNotFoundReason)).To(BeNil())
+			}
 			if len(tc.conditionAssertion) > 0 {
 				expectConditions(g, ociManagedMachinePool, tc.conditionAssertion)
 			}
@@ -737,20 +790,20 @@ func TestDeletionFunction(t *testing.T) {
 				g.Eventually(recorder.Events).Should(Receive(ContainSubstring(tc.expectedEvent)))
 			}
 			if len(tc.expectedFailureMessages) > 0 {
-				g.Expect(tc.expectedFailureMessages).To(Equal(ms.OCIManagedMachinePool.Status.FailureMessages))
+				g.Expect(tc.expectedFailureMessages).To(Equal(ms.OCIManagedMachinePool.Status.Deprecated.V1Beta1.FailureMessages))
 			}
 		})
 	}
 }
 
-func getOCIManagedMachinePoolWithNoOwner() *infrav2exp.OCIManagedMachinePool {
+func getOCIManagedMachinePoolWithNoOwner() *infrav3exp.OCIManagedMachinePool {
 	ociMachine := getOCIManagedMachinePool()
 	ociMachine.OwnerReferences = []metav1.OwnerReference{}
 	return ociMachine
 }
 
-func getOCIManagedMachinePool() *infrav2exp.OCIManagedMachinePool {
-	return &infrav2exp.OCIManagedMachinePool{
+func getOCIManagedMachinePool() *infrav3exp.OCIManagedMachinePool {
+	return &infrav3exp.OCIManagedMachinePool{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test",
 			Namespace: "test",
@@ -771,25 +824,25 @@ func getOCIManagedMachinePool() *infrav2exp.OCIManagedMachinePool {
 				},
 			},
 		},
-		Spec: infrav2exp.OCIManagedMachinePoolSpec{
+		Spec: infrav3exp.OCIManagedMachinePoolSpec{
 			ID:           common.String("test"),
 			NodeMetadata: map[string]string{"key1": "value1"},
-			InitialNodeLabels: []infrav2exp.KeyValue{{
+			InitialNodeLabels: []infrav3exp.KeyValue{{
 				Key:   common.String("key"),
 				Value: common.String("value"),
 			}},
 			Version:   common.String("v1.24.5"),
 			NodeShape: "test-shape",
-			NodeShapeConfig: &infrav2exp.NodeShapeConfig{
+			NodeShapeConfig: &infrav3exp.NodeShapeConfig{
 				Ocpus:       common.String("2"),
 				MemoryInGBs: common.String("16"),
 			},
-			NodeSourceViaImage: &infrav2exp.NodeSourceViaImage{
+			NodeSourceViaImage: &infrav3exp.NodeSourceViaImage{
 				ImageId: common.String("test-image-id"),
 			},
 			SshPublicKey: "test-ssh-public-key",
-			NodePoolNodeConfig: &infrav2exp.NodePoolNodeConfig{
-				PlacementConfigs: []infrav2exp.PlacementConfig{
+			NodePoolNodeConfig: &infrav3exp.NodePoolNodeConfig{
+				PlacementConfigs: []infrav3exp.PlacementConfig{
 					{
 						AvailabilityDomain:    common.String("test-ad"),
 						SubnetName:            common.String("worker-subnet"),
@@ -800,16 +853,16 @@ func getOCIManagedMachinePool() *infrav2exp.OCIManagedMachinePool {
 				NsgNames:                       []string{"worker-nsg"},
 				KmsKeyId:                       common.String("kms-key-id"),
 				IsPvEncryptionInTransitEnabled: common.Bool(true),
-				NodePoolPodNetworkOptionDetails: &infrav2exp.NodePoolPodNetworkOptionDetails{
-					CniType: infrastructurev1beta2.VCNNativeCNI,
-					VcnIpNativePodNetworkOptions: infrav2exp.VcnIpNativePodNetworkOptions{
+				NodePoolPodNetworkOptionDetails: &infrav3exp.NodePoolPodNetworkOptionDetails{
+					CniType: infrastructurev1beta3.VCNNativeCNI,
+					VcnIpNativePodNetworkOptions: infrav3exp.VcnIpNativePodNetworkOptions{
 						SubnetNames:    []string{"pod-subnet"},
 						MaxPodsPerNode: common.Int(31),
 						NSGNames:       []string{"pod-nsg"},
 					},
 				},
 			},
-			NodeEvictionNodePoolSettings: &infrav2exp.NodeEvictionNodePoolSettings{
+			NodeEvictionNodePoolSettings: &infrav3exp.NodeEvictionNodePoolSettings{
 				EvictionGraceDuration:           common.String("PT30M"),
 				IsForceDeleteAfterGraceDuration: common.Bool(true),
 			},
@@ -859,8 +912,8 @@ func getPausedCluster() *clusterv1.Cluster {
 	return cluster
 }
 
-func expectConditions(g *WithT, m *infrav2exp.OCIManagedMachinePool, expected []conditionAssertion) {
-	g.Expect(len(m.Status.Conditions)).To(BeNumerically(">=", len(expected)), "number of conditions")
+func expectConditions(g *WithT, m *infrav3exp.OCIManagedMachinePool, expected []conditionAssertion) {
+	g.Expect(len(m.GetV1Beta1Conditions())).To(BeNumerically(">=", len(expected)), "number of conditions")
 	for _, c := range expected {
 		actual := v1beta1conditions.Get(m, c.conditionType)
 		g.Expect(actual).To(Not(BeNil()))

@@ -17,6 +17,7 @@ COPY api/ api/
 COPY controllers/ controllers/
 COPY cloud/ cloud/
 COPY exp/ exp/
+COPY internal/ internal/
 COPY feature/ feature/
 COPY version/ version/
 

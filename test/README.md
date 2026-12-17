@@ -64,6 +64,26 @@ make test-integration
    scripts/ci-e2e.sh
    ```
 
+### CAPOCI provider upgrade
+
+With the usual E2E environment configured, run the provider upgrade suite with:
+
+```bash
+GINKGO_FOCUS='\[ProviderUpgrade\]' scripts/ci-e2e.sh
+```
+
+The focused run executes the three upgrade cases serially, each in a fresh Kind cluster. The two daily Ginkgo invocations share one build of the candidate controller. The first runs the regular specs and deletes the shared Kind cluster before the second starts the upgrade suite. A failure in either invocation makes the daily job fail. The second invocation writes any requested Ginkgo reports under `$ARTIFACTS/provider-upgrade`. If you retain the shared Kind cluster for debugging, run the upgrade separately after removing it.
+
+Each case starts with the pinned Phase 1 controller, upgrades only CAPOCI to the current checkout, and requires all 13 migrated CRDs.
+
+- The self-managed MachineDeployment case checks machine identity through all three API versions and scales its MachineDeployment.
+- The OCI Compute instance pool case preserves the pool and original member identities, scales from one worker to two, and checks native readiness and provisioning on the parent and members.
+- The OKE case checks the original cluster and node pool IDs, the control-plane version, native availability, and access through the workload kubeconfig. It then scales from one managed worker to two, refreshing kubeconfig if the workload API rejects an expired token.
+
+Each case requires a valid `v1beta2` dry-run write to succeed and a schema-valid request with an invalid image ID to be rejected by the CAPOCI validator, both before and after upgrading. The same pair runs during the upgrade, with outcomes saved in each scenario's `legacy-admission-during-upgrade.json` artifact. An in-flight pair can finish when the upgrade completes. If the upgrade is canceled, the artifact retains completed requests. Temporary interruptions are recorded, and the test requires admission to recover afterward.
+
+The private test repository uses synthetic provider versions `v1.0.0` and `v1.0.1`. A shallow checkout must be able to fetch the pinned Phase 1 commit from its origin.
+
 # For the VCN Peering related tests, the following parameters needs to be set
    ```bash
    export LOCAL_DRG_ID=<The loacl DRG ID which will be used in Local VCN Peering test>

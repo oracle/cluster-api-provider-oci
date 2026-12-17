@@ -18,6 +18,7 @@ package v1beta2
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 // OCIManagedClusterTemplateSpec defines the desired state of OCIManagedClusterTemplate.
@@ -27,7 +28,6 @@ type OCIManagedClusterTemplateSpec struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:path=ocimanagedclustertemplates,scope=Namespaced,categories=cluster-api
-// +kubebuilder:storageversion
 
 // OCIManagedClusterTemplate is the Schema for the ocimanagedclustertemplates API.
 type OCIManagedClusterTemplate struct {
@@ -38,7 +38,6 @@ type OCIManagedClusterTemplate struct {
 }
 
 // +kubebuilder:object:root=true
-// +kubebuilder:storageversion
 
 // OCIManagedClusterTemplateList contains a list of OCIManagedClusterTemplate.
 type OCIManagedClusterTemplateList struct {
@@ -54,5 +53,9 @@ func init() {
 
 // OCIManagedClusterSpec describes the data needed to create an OCIManagedCluster from a template.
 type OCIManagedClusterTemplateResource struct {
+	// ObjectMeta supplies labels and annotations for generated objects.
+	// +optional
+	ObjectMeta clusterv1beta1.ObjectMeta `json:"metadata,omitempty,omitzero"`
+
 	Spec OCIManagedClusterSpec `json:"spec"`
 }

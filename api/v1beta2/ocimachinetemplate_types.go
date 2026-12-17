@@ -18,6 +18,7 @@ package v1beta2
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 )
 
 // OCIMachineTemplateSpec defines the desired state of OCIMachineTemplate.
@@ -27,13 +28,16 @@ type OCIMachineTemplateSpec struct {
 
 // OCIMachineTemplateResource describes the data needed to create an OCIMachine from a template.
 type OCIMachineTemplateResource struct {
+	// ObjectMeta supplies labels and annotations for generated objects.
+	// +optional
+	ObjectMeta clusterv1beta1.ObjectMeta `json:"metadata,omitempty,omitzero"`
+
 	// Spec is the specification of the desired behavior of the machine.
 	Spec OCIMachineSpec `json:"spec"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:path=ocimachinetemplates,scope=Namespaced,categories=cluster-api
-// +kubebuilder:storageversion
 
 // OCIMachineTemplate is the schema for the OCI compute instance machine template.
 type OCIMachineTemplate struct {
@@ -44,7 +48,6 @@ type OCIMachineTemplate struct {
 }
 
 // +kubebuilder:object:root=true
-// +kubebuilder:storageversion
 
 // OCIMachineTemplateList contains a list of OCIMachineTemplate.
 type OCIMachineTemplateList struct {

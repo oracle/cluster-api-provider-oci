@@ -77,23 +77,20 @@ func TestManagerAndAdmissionWebhooks(t *testing.T) {
 		return false
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(BeTrue())
 
-	storedControlPlane.Status.Ready = true
-	g.Expect(testEnvironment.Status().Update(testContext, storedControlPlane)).To(Succeed())
+	setLegacyInitialized(t, storedControlPlane)
 	g.Eventually(func(g Gomega) {
 		updated := &infrastructurev1beta2.OCIManagedControlPlane{}
 		g.Expect(testEnvironment.GetAPIReader().Get(testContext, key, updated)).To(Succeed())
 		g.Expect(updated.Status.Ready).To(BeTrue())
 	}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
-	invalidControlPlane := &infrastructurev1beta2.OCIManagedControlPlane{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      strings.Repeat("a", 32),
-			Namespace: namespace.Name,
-		},
+	// Equivalent matching must enforce native admission even for older clients.
+	for _, version := range []string{"v1beta1", "v1beta2", "v1beta3"} {
+		invalid := bridgeObject("OCIManagedControlPlane", version, namespace.Name, strings.Repeat("a", 32))
+		err := testEnvironment.Create(testContext, invalid)
+		g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected %s admission rejection, got %v", version, err)
+		g.Expect(err.Error()).To(ContainSubstring("Name cannot be more than 31 characters"))
 	}
-	err := testEnvironment.Create(testContext, invalidControlPlane)
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected admission webhook rejection, got %v", err)
 }
 
 func deleteAndIgnoreNotFound(t *testing.T, object client.Object) {

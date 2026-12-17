@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"time"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
@@ -47,6 +48,7 @@ type SetupManagerFunc func(context.Context, manager.Manager) error
 // Options configures an Environment.
 type Options struct {
 	Scheme               *runtime.Scheme
+	CRDs                 []*apiextensionsv1.CustomResourceDefinition
 	CRDDirectoryPaths    []string
 	WebhookManifestPaths []string
 	SetupManager         SetupManagerFunc
@@ -73,6 +75,7 @@ func Start(ctx context.Context, options Options) (*Environment, error) {
 
 	controlPlane := &controllerenvtest.Environment{
 		Scheme:                options.Scheme,
+		CRDs:                  options.CRDs,
 		CRDDirectoryPaths:     options.CRDDirectoryPaths,
 		ErrorIfCRDPathMissing: true,
 		WebhookInstallOptions: controllerenvtest.WebhookInstallOptions{

@@ -55,16 +55,14 @@ func TestOCIManagedMachinePoolLifecycle(t *testing.T) {
 	g.Expect(testEnvironment.Create(testContext, managedCluster)).To(Succeed())
 	storedManagedCluster := &infrastructurev1beta2.OCIManagedCluster{}
 	g.Expect(testEnvironment.GetAPIReader().Get(testContext, client.ObjectKeyFromObject(managedCluster), storedManagedCluster)).To(Succeed())
-	storedManagedCluster.Status.Ready = true
-	g.Expect(testEnvironment.Status().Update(testContext, storedManagedCluster)).To(Succeed())
+	setLegacyReady(t, storedManagedCluster, true)
 
 	version := "v1.34.1"
 	controlPlane := managedMachinePoolControlPlane(cluster, version)
 	g.Expect(testEnvironment.Create(testContext, controlPlane)).To(Succeed())
 	storedControlPlane := &infrastructurev1beta2.OCIManagedControlPlane{}
 	g.Expect(testEnvironment.GetAPIReader().Get(testContext, client.ObjectKeyFromObject(controlPlane), storedControlPlane)).To(Succeed())
-	storedControlPlane.Status.Ready = true
-	g.Expect(testEnvironment.Status().Update(testContext, storedControlPlane)).To(Succeed())
+	setLegacyInitialized(t, storedControlPlane)
 
 	machinePool := managedCAPIMachinePool(cluster, version, 2)
 	g.Expect(testEnvironment.Create(testContext, machinePool)).To(Succeed())
@@ -298,9 +296,17 @@ func waitForManagedMachinePool(t *testing.T, key client.ObjectKey, replicas, mac
 		g.Expect(stored.Spec.ProviderID).NotTo(BeNil())
 		g.Expect(stored.Spec.ProviderIDList).To(HaveLen(replicas))
 		g.Expect(stored.Status.Ready).To(BeTrue())
+		wantReady := metav1.ConditionTrue
+		if machineObjects > replicas {
+			// Envtest leaves the scaled-down members waiting for their owner Machines.
+			wantReady = metav1.ConditionFalse
+		}
+		expectModernHealth(g, stored, clusterv1.ReadyCondition, wantReady)
+		expectReadyMatchesLegacy(g, stored)
 		g.Expect(stored.Status.Replicas).To(Equal(int32(replicas)))
 		g.Expect(stored.Status.InfrastructureMachineKind).To(Equal("OCIMachinePoolMachine"))
 		g.Expect(v1beta1conditions.IsTrue(stored, infrav2exp.NodePoolReadyCondition)).To(BeTrue())
+		expectModernHealth(g, stored, string(infrav2exp.NodePoolReadyCondition), metav1.ConditionTrue)
 
 		machines := &infrav2exp.OCIMachinePoolMachineList{}
 		g.Expect(testEnvironment.GetAPIReader().List(testContext, machines, client.InNamespace(key.Namespace))).To(Succeed())
@@ -309,6 +315,11 @@ func waitForManagedMachinePool(t *testing.T, key client.ObjectKey, replicas, mac
 		g.Expect(machines.Items).To(HaveLen(machineObjects))
 		for i := range machines.Items {
 			g.Expect(machines.Items[i].Status.Ready).To(BeTrue())
+			if machines.Items[i].DeletionTimestamp.IsZero() {
+				expectModernHealth(g, &machines.Items[i], "Ready", metav1.ConditionTrue)
+			} else {
+				expectModernHealth(g, &machines.Items[i], "Ready", metav1.ConditionFalse)
+			}
 		}
 	}).WithTimeout(20 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 }

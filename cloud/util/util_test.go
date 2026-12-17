@@ -18,14 +18,15 @@ package util
 import (
 	"context"
 	"errors"
+	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
 	"reflect"
 	"testing"
 
 	. "github.com/onsi/gomega"
-	infrastructurev1beta2 "github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	infrastructurev1beta3 "github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"github.com/oracle/cluster-api-provider-oci/cloud/config"
 	"github.com/oracle/cluster-api-provider-oci/cloud/scope"
-	infrav2exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta2"
+	infrav3exp "github.com/oracle/cluster-api-provider-oci/exp/api/v1beta3"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/klog/v2/klogr"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/util/conditions"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -49,7 +51,8 @@ func testScheme() *runtime.Scheme {
 	_ = clusterv1beta1.AddToScheme(scheme)
 	// Provider infra APIs
 	_ = infrastructurev1beta2.AddToScheme(scheme)
-	_ = infrav2exp.AddToScheme(scheme)
+	_ = infrastructurev1beta3.AddToScheme(scheme)
+	_ = infrav3exp.AddToScheme(scheme)
 	return scheme
 }
 
@@ -284,7 +287,7 @@ func TestCreateClientProviderFromClusterIdentity(t *testing.T) {
 			name:      "error - secret not found",
 			namespace: "default",
 			clusterAccessor: scope.OCISelfManagedCluster{
-				OCICluster: &infrastructurev1beta2.OCICluster{},
+				OCICluster: &infrastructurev1beta3.OCICluster{},
 			},
 			ref: &corev1.ObjectReference{
 				Kind:       "OCIClusterIdentity",
@@ -343,9 +346,9 @@ func TestInitClientsAndRegion(t *testing.T) {
 			namespace:     "default",
 			defaultRegion: "ashburn-1",
 			clusterAccessor: scope.OCISelfManagedCluster{
-				OCICluster: &infrastructurev1beta2.OCICluster{
-					Spec: infrastructurev1beta2.OCIClusterSpec{
-						ClientOverrides: &infrastructurev1beta2.ClientOverrides{
+				OCICluster: &infrastructurev1beta3.OCICluster{
+					Spec: infrastructurev1beta3.OCIClusterSpec{
+						ClientOverrides: &infrastructurev1beta3.ClientOverrides{
 							CertOverride: &corev1.SecretReference{
 								Name:      "certSecret",
 								Namespace: "default",
@@ -384,9 +387,9 @@ func TestInitClientsAndRegion(t *testing.T) {
 			namespace:     "default",
 			defaultRegion: "ashburn-1",
 			clusterAccessor: scope.OCISelfManagedCluster{
-				OCICluster: &infrastructurev1beta2.OCICluster{
-					Spec: infrastructurev1beta2.OCIClusterSpec{
-						ClientOverrides: &infrastructurev1beta2.ClientOverrides{
+				OCICluster: &infrastructurev1beta3.OCICluster{
+					Spec: infrastructurev1beta3.OCIClusterSpec{
+						ClientOverrides: &infrastructurev1beta3.ClientOverrides{
 							CertOverride: &corev1.SecretReference{
 								Name:      "certSecret",
 								Namespace: "default",
@@ -426,9 +429,9 @@ func TestInitClientsAndRegion(t *testing.T) {
 			namespace:     "default",
 			defaultRegion: "ashburn-1",
 			clusterAccessor: scope.OCISelfManagedCluster{
-				OCICluster: &infrastructurev1beta2.OCICluster{
-					Spec: infrastructurev1beta2.OCIClusterSpec{
-						ClientOverrides: &infrastructurev1beta2.ClientOverrides{
+				OCICluster: &infrastructurev1beta3.OCICluster{
+					Spec: infrastructurev1beta3.OCIClusterSpec{
+						ClientOverrides: &infrastructurev1beta3.ClientOverrides{
 							CertOverride: &corev1.SecretReference{
 								Name:      "certSecret",
 								Namespace: "default",
@@ -487,15 +490,15 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 		cluster              *clusterv1.Cluster
 		clusterAccessor      scope.OCIClusterAccessor
 		clientProvider       *scope.ClientProvider
-		specMachines         []infrav2exp.OCIMachinePoolMachine
-		machineTypEnum       infrav2exp.MachineTypeEnum
+		specMachines         []infrav3exp.OCIMachinePoolMachine
+		machineTypEnum       infrav3exp.MachineTypeEnum
 		infraMachinePoolName string
 		infraMachinePoolKind string
 		infraMachinePoolUid  types.UID
 		errorMessage         string
 		setup                func(t *test)
 		validate             func(g *WithT, t *test)
-		createPoolMachines   []infrav2exp.OCIMachinePoolMachine
+		createPoolMachines   []infrav3exp.OCIMachinePoolMachine
 	}
 	testCases := []test{
 		{
@@ -503,7 +506,7 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 			namespace:            "default",
 			infraMachinePoolName: "test",
 			errorExpected:        false,
-			machineTypEnum:       infrav2exp.SelfManaged,
+			machineTypEnum:       infrav3exp.SelfManaged,
 			machinePool: &clusterv1.MachinePool{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "test",
@@ -514,28 +517,28 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 					Name: "test",
 				},
 			},
-			specMachines: []infrav2exp.OCIMachinePoolMachine{
+			specMachines: []infrav3exp.OCIMachinePoolMachine{
 				{
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				},
 				{
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-2"),
 						InstanceName: common.String("name-2"),
 						ProviderID:   common.String("oci://id-2"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				},
 			},
 			setup: func(t *test) {
-				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects().Build(), interceptor.Funcs{
+				t.client = interceptor.NewClient(fake.NewClientBuilder().WithStatusSubresource(&infrav3exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects().Build(), interceptor.Funcs{
 					Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-						m := obj.(*infrav2exp.OCIMachinePoolMachine)
+						m := obj.(*infrav3exp.OCIMachinePoolMachine)
 						t.createPoolMachines = append(t.createPoolMachines, *m)
 						return nil
 					},
@@ -544,12 +547,12 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 			validate: func(g *WithT, t *test) {
 				g.Expect(len(t.createPoolMachines)).To(Equal(2))
 				machine := t.createPoolMachines[0]
-				g.Expect(machine.Spec.MachineType).To(Equal(infrav2exp.SelfManaged))
+				g.Expect(machine.Spec.MachineType).To(Equal(infrav3exp.SelfManaged))
 				g.Expect(*machine.Spec.InstanceName).To(Equal("name-1"))
 				g.Expect(*machine.Spec.ProviderID).To(Equal("oci://id-1"))
 				g.Expect(*machine.Spec.OCID).To(Equal("id-1"))
 				machine = t.createPoolMachines[1]
-				g.Expect(machine.Spec.MachineType).To(Equal(infrav2exp.SelfManaged))
+				g.Expect(machine.Spec.MachineType).To(Equal(infrav3exp.SelfManaged))
 				g.Expect(*machine.Spec.InstanceName).To(Equal("name-2"))
 				g.Expect(*machine.Spec.ProviderID).To(Equal("oci://id-2"))
 				g.Expect(*machine.Spec.OCID).To(Equal("id-2"))
@@ -560,7 +563,7 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 			namespace:            "default",
 			infraMachinePoolName: "test",
 			errorExpected:        false,
-			machineTypEnum:       infrav2exp.SelfManaged,
+			machineTypEnum:       infrav3exp.SelfManaged,
 			machinePool: &clusterv1.MachinePool{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "test",
@@ -571,18 +574,18 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 					Name: "test",
 				},
 			},
-			specMachines: []infrav2exp.OCIMachinePoolMachine{
+			specMachines: []infrav3exp.OCIMachinePoolMachine{
 				{
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				},
 			},
 			setup: func(t *test) {
-				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav2exp.OCIMachinePoolMachine{
+				t.client = interceptor.NewClient(fake.NewClientBuilder().WithStatusSubresource(&infrav3exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(&infrav3exp.OCIMachinePoolMachine{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test",
 						Namespace: "default",
@@ -591,15 +594,15 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 							clusterv1.MachinePoolNameLabel: "test",
 						},
 					},
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				}).Build(), interceptor.Funcs{
 					Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-						m := obj.(*infrav2exp.OCIMachinePoolMachine)
+						m := obj.(*infrav3exp.OCIMachinePoolMachine)
 						t.createPoolMachines = append(t.createPoolMachines, *m)
 						return nil
 					},
@@ -614,7 +617,7 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 			namespace:            "default",
 			infraMachinePoolName: "test",
 			errorExpected:        false,
-			machineTypEnum:       infrav2exp.SelfManaged,
+			machineTypEnum:       infrav3exp.SelfManaged,
 			machinePool: &clusterv1.MachinePool{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "test",
@@ -625,21 +628,21 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 					Name: "test",
 				},
 			},
-			specMachines: []infrav2exp.OCIMachinePoolMachine{
+			specMachines: []infrav3exp.OCIMachinePoolMachine{
 				{
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
-					Status: infrav2exp.OCIMachinePoolMachineStatus{
-						Ready: true,
+					Status: infrav3exp.OCIMachinePoolMachineStatus{
+						Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(true)},
 					},
 				},
 			},
 			setup: func(t *test) {
-				m := &infrav2exp.OCIMachinePoolMachine{
+				m := &infrav3exp.OCIMachinePoolMachine{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test",
 						Namespace: "default",
@@ -648,23 +651,26 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 							clusterv1beta1.MachinePoolNameLabel: "test",
 						},
 					},
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				}
 				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(m).WithObjects(m).Build(), interceptor.Funcs{
 					SubResourcePatch: func(ctx context.Context, client client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-						m := obj.(*infrav2exp.OCIMachinePoolMachine)
+						m := obj.(*infrav3exp.OCIMachinePoolMachine)
 						t.createPoolMachines = append(t.createPoolMachines, *m)
-						return nil
+						return client.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
 					},
 				})
 			},
 			validate: func(g *WithT, t *test) {
-				g.Expect(len(t.createPoolMachines)).To(Equal(1))
+				stored := &infrav3exp.OCIMachinePoolMachine{}
+				g.Expect(t.client.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test"}, stored)).To(Succeed())
+				g.Expect(stored.Status.Initialization.Provisioned).To(Equal(common.Bool(true)))
+				g.Expect(stored.Status.Conditions).NotTo(BeNil())
 			},
 		},
 	}
@@ -673,8 +679,10 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 			g := NewWithT(t)
 			tt.setup(&tt)
 			params := MachineParams{
-				tt.client, tt.machinePool,
-				tt.cluster, tt.infraMachinePoolName, tt.infraMachinePoolKind, tt.infraMachinePoolUid, tt.namespace, tt.specMachines, &log,
+				Client: tt.client, MachinePool: tt.machinePool, Cluster: tt.cluster,
+				InfraMachinePoolName: tt.infraMachinePoolName, InfraMachinePoolKind: tt.infraMachinePoolKind,
+				InfraMachinePoolUID: tt.infraMachinePoolUid, Namespace: tt.namespace,
+				SpecInfraMachines: tt.specMachines, Logger: &log,
 			}
 			err := CreateMachinePoolMachinesIfNotExists(context.Background(), params)
 			if tt.errorExpected {
@@ -690,6 +698,64 @@ func TestCreateManagedMachinesIfNotExists(t *testing.T) {
 	}
 }
 
+func TestPoolMemberSkipsNewReadinessWhenPausedOrDeleting(t *testing.T) {
+	deletedAt := metav1.Now()
+	for _, tc := range []struct {
+		name              string
+		annotations       map[string]string
+		deletionTimestamp *metav1.Time
+	}{
+		{name: "paused", annotations: map[string]string{clusterv1.PausedAnnotation: ""}},
+		{name: "deleting", deletionTimestamp: &deletedAt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			logger := klogr.New()
+			member := &infrav3exp.OCIMachinePoolMachine{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "member", Namespace: "default",
+					Labels: map[string]string{
+						clusterv1.ClusterNameLabel:     "cluster",
+						clusterv1.MachinePoolNameLabel: "workers",
+					},
+					Annotations:       tc.annotations,
+					DeletionTimestamp: tc.deletionTimestamp,
+					Finalizers:        []string{infrav3exp.MachinePoolMachineFinalizer},
+				},
+				Spec: infrav3exp.OCIMachinePoolMachineSpec{OCID: common.String("existing-instance")},
+			}
+			conditions.Set(member, metav1.Condition{
+				Type: clusterv1.ReadyCondition, Status: metav1.ConditionFalse, Reason: clusterv1.NotReadyReason,
+			})
+			c := fake.NewClientBuilder().WithScheme(testScheme()).
+				WithObjects(member).WithStatusSubresource(member).Build()
+			siblingID := common.String("sibling-instance")
+			params := MachineParams{
+				Client: c, Logger: &logger, Namespace: member.Namespace,
+				Cluster:              &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}},
+				MachinePool:          &clusterv1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "workers"}},
+				InfraMachinePoolName: "pool",
+				InfraMachinePoolKind: "OCIMachinePool",
+				InfraMachinePoolUID:  "pool-uid",
+				SpecInfraMachines: []infrav3exp.OCIMachinePoolMachine{
+					{Spec: member.Spec, Status: infrav3exp.OCIMachinePoolMachineStatus{Initialization: infrav3exp.OCIMachinePoolMachineInitializationStatus{Provisioned: common.Bool(true)}}},
+					{Spec: infrav3exp.OCIMachinePoolMachineSpec{OCID: siblingID}},
+				},
+			}
+
+			g.Expect(CreateMachinePoolMachinesIfNotExists(ctx, params)).To(Succeed())
+			current := &infrav3exp.OCIMachinePoolMachine{}
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(member), current)).To(Succeed())
+			g.Expect(current.Status.Initialization.Provisioned).To(BeNil())
+			g.Expect(conditions.Get(current, clusterv1.ReadyCondition)).To(HaveField("Status", metav1.ConditionFalse))
+			list := &infrav3exp.OCIMachinePoolMachineList{}
+			g.Expect(c.List(ctx, list, client.InNamespace(member.Namespace))).To(Succeed())
+			g.Expect(list.Items).To(ContainElement(HaveField("Spec.OCID", siblingID)))
+		})
+	}
+}
+
 func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 	log := klogr.New()
 	type test struct {
@@ -701,8 +767,8 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 		cluster              *clusterv1.Cluster
 		clusterAccessor      scope.OCIClusterAccessor
 		clientProvider       *scope.ClientProvider
-		specMachines         []infrav2exp.OCIMachinePoolMachine
-		machineTypEnum       infrav2exp.MachineTypeEnum
+		specMachines         []infrav3exp.OCIMachinePoolMachine
+		machineTypEnum       infrav3exp.MachineTypeEnum
 		infraMachinePoolName string
 		infraMachinePoolKind string
 		infraMachinePoolUid  types.UID
@@ -717,7 +783,7 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 			namespace:            "default",
 			infraMachinePoolName: "test",
 			errorExpected:        false,
-			machineTypEnum:       infrav2exp.SelfManaged,
+			machineTypEnum:       infrav3exp.SelfManaged,
 			machinePool: &clusterv1.MachinePool{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "test",
@@ -729,7 +795,7 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 				},
 			},
 			setup: func(t *test) {
-				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav2exp.OCIMachinePoolMachine{
+				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav3exp.OCIMachinePoolMachine{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test",
 						Namespace: "default",
@@ -745,11 +811,11 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 							},
 						},
 					},
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				}, &clusterv1.Machine{
 					ObjectMeta: metav1.ObjectMeta{
@@ -779,7 +845,7 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 			namespace:            "default",
 			infraMachinePoolName: "test",
 			errorExpected:        false,
-			machineTypEnum:       infrav2exp.SelfManaged,
+			machineTypEnum:       infrav3exp.SelfManaged,
 			machinePool: &clusterv1.MachinePool{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "test",
@@ -791,7 +857,7 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 				},
 			},
 			setup: func(t *test) {
-				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav2exp.OCIMachinePoolMachine{
+				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav3exp.OCIMachinePoolMachine{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test",
 						Namespace: "default",
@@ -807,11 +873,11 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 							},
 						},
 					},
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				}).Build(), interceptor.Funcs{
 					Delete: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -827,7 +893,7 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 			namespace:            "default",
 			infraMachinePoolName: "test",
 			errorExpected:        true,
-			machineTypEnum:       infrav2exp.SelfManaged,
+			machineTypEnum:       infrav3exp.SelfManaged,
 			machinePool: &clusterv1.MachinePool{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "test",
@@ -839,7 +905,7 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 				},
 			},
 			setup: func(t *test) {
-				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav2exp.OCIMachinePoolMachine{
+				t.client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav3exp.OCIMachinePoolMachine{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test",
 						Namespace: "default",
@@ -855,11 +921,11 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 							},
 						},
 					},
-					Spec: infrav2exp.OCIMachinePoolMachineSpec{
+					Spec: infrav3exp.OCIMachinePoolMachineSpec{
 						OCID:         common.String("id-1"),
 						InstanceName: common.String("name-1"),
 						ProviderID:   common.String("oci://id-1"),
-						MachineType:  infrav2exp.SelfManaged,
+						MachineType:  infrav3exp.SelfManaged,
 					},
 				}).Build(), interceptor.Funcs{
 					Delete: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -879,8 +945,10 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 			g := NewWithT(t)
 			tt.setup(&tt)
 			params := MachineParams{
-				tt.client, tt.machinePool,
-				tt.cluster, tt.infraMachinePoolName, tt.infraMachinePoolKind, tt.infraMachinePoolUid, tt.namespace, tt.specMachines, &log,
+				Client: tt.client, MachinePool: tt.machinePool, Cluster: tt.cluster,
+				InfraMachinePoolName: tt.infraMachinePoolName, InfraMachinePoolKind: tt.infraMachinePoolKind,
+				InfraMachinePoolUID: tt.infraMachinePoolUid, Namespace: tt.namespace,
+				SpecInfraMachines: tt.specMachines, Logger: &log,
 			}
 			err := DeleteOrphanedMachinePoolMachines(context.Background(), params)
 			if tt.errorExpected {
@@ -898,14 +966,14 @@ func TestDeleteManagedMachinesIfNotExists(t *testing.T) {
 func TestGetOCIClientCertFromSecret(t *testing.T) {
 	testCases := []struct {
 		name          string
-		overrides     *infrastructurev1beta2.ClientOverrides
+		overrides     *infrastructurev1beta3.ClientOverrides
 		objects       []client.Object
 		errorExpected bool
 		errorMessage  string
 	}{
 		{
 			name: "NPE case - nil CertOverride",
-			overrides: &infrastructurev1beta2.ClientOverrides{
+			overrides: &infrastructurev1beta3.ClientOverrides{
 				CertOverride: nil, // This should cause NPE
 			},
 			objects:       []client.Object{},

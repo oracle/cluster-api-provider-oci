@@ -18,12 +18,13 @@ package v1beta1
 
 import (
 	"github.com/oracle/cluster-api-provider-oci/api/v1beta2"
+	"github.com/oracle/cluster-api-provider-oci/api/v1beta3"
 	"k8s.io/apimachinery/pkg/conversion"
 )
 
-// Convert_v1beta1_VCN_To_v1beta2_VCN converts v1beta1 VCN to v1beta2 VCN
-func Convert_v1beta1_VCN_To_v1beta2_VCN(in *VCN, out *v1beta2.VCN, s conversion.Scope) error {
-	err := autoConvert_v1beta1_VCN_To_v1beta2_VCN(in, out, s)
+// Convert_v1beta1_VCN_To_v1beta3_VCN converts v1beta1 VCN to v1beta3 VCN
+func Convert_v1beta1_VCN_To_v1beta3_VCN(in *VCN, out *v1beta3.VCN, s conversion.Scope) error {
+	err := autoConvert_v1beta1_VCN_To_v1beta3_VCN(in, out, s)
 	if err != nil {
 		return err
 	}
@@ -43,7 +44,7 @@ func Convert_v1beta1_VCN_To_v1beta2_VCN(in *VCN, out *v1beta2.VCN, s conversion.
 		out.RouteTable.PublicRouteTableId = in.PublicRouteTableId
 	}
 	if in.NetworkSecurityGroups != nil {
-		nsgList, err := convertv1beta1NSGListTov1beta2NSGList(in.NetworkSecurityGroups)
+		nsgList, err := convertv1beta1NSGListTov1beta3NSGList(in.NetworkSecurityGroups)
 		if err != nil {
 			return err
 		}
@@ -52,9 +53,9 @@ func Convert_v1beta1_VCN_To_v1beta2_VCN(in *VCN, out *v1beta2.VCN, s conversion.
 	return nil
 }
 
-// Convert_v1beta2_VCN_To_v1beta1_VCN converts v1beta2 VCN to v1beta1 VCN
-func Convert_v1beta2_VCN_To_v1beta1_VCN(in *v1beta2.VCN, out *VCN, s conversion.Scope) error {
-	err := autoConvert_v1beta2_VCN_To_v1beta1_VCN(in, out, s)
+// Convert_v1beta3_VCN_To_v1beta1_VCN converts v1beta3 VCN to v1beta1 VCN
+func Convert_v1beta3_VCN_To_v1beta1_VCN(in *v1beta3.VCN, out *VCN, s conversion.Scope) error {
+	err := autoConvert_v1beta3_VCN_To_v1beta1_VCN(in, out, s)
 	if err != nil {
 		return err
 	}
@@ -74,7 +75,7 @@ func Convert_v1beta2_VCN_To_v1beta1_VCN(in *v1beta2.VCN, out *VCN, s conversion.
 		out.PrivateRouteTableId = in.RouteTable.PrivateRouteTableId
 	}
 	if in.NetworkSecurityGroup.List != nil {
-		nsgList, err := convertv1beta2NSGListTov1beta1NSGList(in.NetworkSecurityGroup.List)
+		nsgList, err := convertv1beta3NSGListTov1beta1NSGList(in.NetworkSecurityGroup.List)
 		if err != nil {
 			return err
 		}
@@ -83,34 +84,29 @@ func Convert_v1beta2_VCN_To_v1beta1_VCN(in *v1beta2.VCN, out *VCN, s conversion.
 	return nil
 }
 
-// Convert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus converts v1beta1 OCIClusterStatus to v1beta2 OCIClusterStatus
-func Convert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(in *OCIClusterStatus, out *v1beta2.OCIClusterStatus, s conversion.Scope) error {
-	return autoConvert_v1beta1_OCIClusterStatus_To_v1beta2_OCIClusterStatus(in, out, s)
+// Convert_v1beta3_OCIClusterSpec_To_v1beta1_OCIClusterSpec converts v1beta3 OCIClusterStatus to v1beta1 OCIClusterStatus
+func Convert_v1beta3_OCIClusterSpec_To_v1beta1_OCIClusterSpec(in *v1beta3.OCIClusterSpec, out *OCIClusterSpec, s conversion.Scope) error {
+	return autoConvert_v1beta3_OCIClusterSpec_To_v1beta1_OCIClusterSpec(in, out, s)
 }
 
-// Convert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec converts v1beta2 OCIClusterStatus to v1beta1 OCIClusterStatus
-func Convert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(in *v1beta2.OCIClusterSpec, out *OCIClusterSpec, s conversion.Scope) error {
-	return autoConvert_v1beta2_OCIClusterSpec_To_v1beta1_OCIClusterSpec(in, out, s)
+// Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta3_EgressSecurityRuleForNSG converts v1beta1 EgressSecurityRuleForNSG to v1beta3 EgressSecurityRuleForNSG
+func Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta3_EgressSecurityRuleForNSG(in *EgressSecurityRuleForNSG, out *v1beta3.EgressSecurityRuleForNSG, s conversion.Scope) error {
+	return autoConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta3_EgressSecurityRuleForNSG(in, out, s)
 }
 
-// Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleForNSG converts v1beta1 EgressSecurityRuleForNSG to v1beta2 EgressSecurityRuleForNSG
-func Convert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleForNSG(in *EgressSecurityRuleForNSG, out *v1beta2.EgressSecurityRuleForNSG, s conversion.Scope) error {
-	return autoConvert_v1beta1_EgressSecurityRuleForNSG_To_v1beta2_EgressSecurityRuleForNSG(in, out, s)
+// Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta3_IngressSecurityRuleForNSG converts v1beta1 IngressSecurityRuleForNSG to v1beta3 IngressSecurityRuleForNSG
+func Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta3_IngressSecurityRuleForNSG(in *IngressSecurityRuleForNSG, out *v1beta3.IngressSecurityRuleForNSG, s conversion.Scope) error {
+	return autoConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta3_IngressSecurityRuleForNSG(in, out, s)
 }
 
-// Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRuleForNSG converts v1beta1 IngressSecurityRuleForNSG to v1beta2 IngressSecurityRuleForNSG
-func Convert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRuleForNSG(in *IngressSecurityRuleForNSG, out *v1beta2.IngressSecurityRuleForNSG, s conversion.Scope) error {
-	return autoConvert_v1beta1_IngressSecurityRuleForNSG_To_v1beta2_IngressSecurityRuleForNSG(in, out, s)
+// Convert_v1beta1_NetworkDetails_To_v1beta3_NetworkDetails converts v1beta1 NetworkDetails to v1beta3 NetworkDetails
+func Convert_v1beta1_NetworkDetails_To_v1beta3_NetworkDetails(in *NetworkDetails, out *v1beta3.NetworkDetails, s conversion.Scope) error {
+	return autoConvert_v1beta1_NetworkDetails_To_v1beta3_NetworkDetails(in, out, s)
 }
 
-// Convert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails converts v1beta1 NetworkDetails to v1beta2 NetworkDetails
-func Convert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(in *NetworkDetails, out *v1beta2.NetworkDetails, s conversion.Scope) error {
-	return autoConvert_v1beta1_NetworkDetails_To_v1beta2_NetworkDetails(in, out, s)
-}
-
-// Convert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec converts v1beta1 OCIMachineSpec to v1beta2 OCIMachineSpec
-func Convert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(in *OCIMachineSpec, out *v1beta2.OCIMachineSpec, s conversion.Scope) error {
-	err := autoConvert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(in, out, s)
+// Convert_v1beta1_OCIMachineSpec_To_v1beta3_OCIMachineSpec converts v1beta1 OCIMachineSpec to v1beta3 OCIMachineSpec
+func Convert_v1beta1_OCIMachineSpec_To_v1beta3_OCIMachineSpec(in *OCIMachineSpec, out *v1beta3.OCIMachineSpec, s conversion.Scope) error {
+	err := autoConvert_v1beta1_OCIMachineSpec_To_v1beta3_OCIMachineSpec(in, out, s)
 	if err != nil {
 		return err
 	}
@@ -120,30 +116,23 @@ func Convert_v1beta1_OCIMachineSpec_To_v1beta2_OCIMachineSpec(in *OCIMachineSpec
 	return nil
 }
 
-// Convert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer converts v1beta2 LoadBalancer to v1beta1 LoadBalancer
-func Convert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(in *v1beta2.LoadBalancer, out *LoadBalancer, s conversion.Scope) error {
-	return autoConvert_v1beta2_LoadBalancer_To_v1beta1_LoadBalancer(in, out, s)
+// Convert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer converts v1beta3 LoadBalancer to v1beta1 LoadBalancer
+func Convert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer(in *v1beta3.LoadBalancer, out *LoadBalancer, s conversion.Scope) error {
+	return autoConvert_v1beta3_LoadBalancer_To_v1beta1_LoadBalancer(in, out, s)
 }
 
-func Convert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus(in *v1beta2.OCIManagedControlPlaneStatus, out *OCIManagedControlPlaneStatus, s conversion.Scope) error {
-	return autoConvert_v1beta2_OCIManagedControlPlaneStatus_To_v1beta1_OCIManagedControlPlaneStatus(in, out, s)
+func Convert_v1beta3_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(in *v1beta3.OCIManagedControlPlaneSpec, out *OCIManagedControlPlaneSpec, s conversion.Scope) error {
+	return autoConvert_v1beta3_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(in, out, s)
+}
+func Convert_v1beta3_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(in *v1beta3.OCIManagedClusterSpec, out *OCIManagedClusterSpec, s conversion.Scope) error {
+	return autoConvert_v1beta3_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(in, out, s)
+}
+func Convert_v1beta3_ClusterOptions_To_v1beta1_ClusterOptions(in *v1beta3.ClusterOptions, out *ClusterOptions, s conversion.Scope) error {
+	return autoConvert_v1beta3_ClusterOptions_To_v1beta1_ClusterOptions(in, out, s)
 }
 
-func Convert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(in *v1beta2.OCIManagedControlPlaneSpec, out *OCIManagedControlPlaneSpec, s conversion.Scope) error {
-	return autoConvert_v1beta2_OCIManagedControlPlaneSpec_To_v1beta1_OCIManagedControlPlaneSpec(in, out, s)
-}
-
-// Convert_v1beta1_OCIManagedClusterStatus_To_v1beta2_OCIManagedClusterStatus converts v1beta1 OCIManagedClusterStatus to v1beta2 OCIManagedClusterStatus
-func Convert_v1beta1_OCIManagedClusterStatus_To_v1beta2_OCIManagedClusterStatus(in *OCIManagedClusterStatus, out *v1beta2.OCIManagedClusterStatus, s conversion.Scope) error {
-	return autoConvert_v1beta1_OCIManagedClusterStatus_To_v1beta2_OCIManagedClusterStatus(in, out, s)
-}
-
-// Convert_v1beta2_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec converts v1beta1 OCIManagedClusterSpec to v1beta2 OCIManagedClusterSpec
-func Convert_v1beta2_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(in *v1beta2.OCIManagedClusterSpec, out *OCIManagedClusterSpec, s conversion.Scope) error {
-	return autoConvert_v1beta2_OCIManagedClusterSpec_To_v1beta1_OCIManagedClusterSpec(in, out, s)
-}
-
-// Convert_v1beta2_ClusterOptions_To_v1beta1_ClusterOptions converts v1beta2 ClusterOptions to v1beta1 ClusterOptions
-func Convert_v1beta2_ClusterOptions_To_v1beta1_ClusterOptions(in *v1beta2.ClusterOptions, out *ClusterOptions, s conversion.Scope) error {
-	return autoConvert_v1beta2_ClusterOptions_To_v1beta1_ClusterOptions(in, out, s)
+// The v2 identity peer also registers the matching legacy bridge types.
+// Add-on observations are converted on their enclosing control plane status.
+func Convert_v1beta1_OCIManagedControlPlaneV1Beta2Status_To_v1beta2_OCIManagedControlPlaneV1Beta2Status(in *OCIManagedControlPlaneV1Beta2Status, out *v1beta2.OCIManagedControlPlaneV1Beta2Status, s conversion.Scope) error {
+	return autoConvert_v1beta1_OCIManagedControlPlaneV1Beta2Status_To_v1beta2_OCIManagedControlPlaneV1Beta2Status(in, out, s)
 }
