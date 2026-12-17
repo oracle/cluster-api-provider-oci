@@ -36,6 +36,7 @@ import (
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
+	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -107,7 +108,7 @@ func TestVirtualMachinePoolReconciliation(t *testing.T) {
 			defer teardown(t, g)
 			setup(t, g)
 
-			client := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(tc.objects...).Build()
+			client := fake.NewClientBuilder().WithStatusSubresource(&infrav2exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(tc.objects...).WithStatusSubresource(tc.objects...).Build()
 			r = OCIVirtualMachinePoolReconciler{
 				Client:         client,
 				Scheme:         testScheme(),
@@ -155,7 +156,7 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 	setup := func(t *testing.T, g *WithT) {
 		var err error
 		mockCtrl = gomock.NewController(t)
-		client := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(getSecret()).Build()
+		client := fake.NewClientBuilder().WithStatusSubresource(&infrav2exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(getSecret()).Build()
 		okeClient = mock_containerengine.NewMockClient(mockCtrl)
 		machinePool := getMachinePool()
 		ociVirtualMachinePool = getOCIVirtualMachinePool()
@@ -201,7 +202,31 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 		deletePoolMachines      []clusterv1.Machine
 		validate                func(g *WithT, t *test)
 	}
+	waitingTest := func(name string, infrastructureProvisioned, controlPlaneReady bool) test {
+		return test{
+			name: name,
+			testSpecificSetup: func(_ *test, poolScope *scope.VirtualMachinePoolScope, _ *mock_containerengine.MockClient) {
+				poolScope.Cluster.Status.Initialization.InfrastructureProvisioned = common.Bool(infrastructureProvisioned)
+				poolScope.OCIManagedControlPlane.Status.Ready = controlPlaneReady
+				pool := poolScope.OCIVirtualMachinePool
+				pool.Status.Ready = true
+				v1beta1conditions.MarkTrue(pool, infrav2exp.VirtualNodePoolReadyCondition)
+				v1beta2conditions.Set(pool, metav1.Condition{
+					Type:   string(infrav2exp.VirtualNodePoolReadyCondition),
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.ReadyReason,
+				})
+			},
+			validate: func(g *WithT, _ *test) {
+				g.Expect(ociVirtualMachinePool.Status.Ready).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(ociVirtualMachinePool, infrav2exp.VirtualNodePoolReadyCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsTrue(ociVirtualMachinePool, string(infrav2exp.VirtualNodePoolReadyCondition))).To(BeTrue())
+			},
+		}
+	}
 	tests := []test{
+		waitingTest("preserves readiness while waiting for infrastructure", false, true),
+		waitingTest("preserves readiness while waiting for control plane", true, false),
 		{
 			name:               "virtual node pool in creating state",
 			errorExpected:      false,
@@ -254,11 +279,11 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 			errorExpected:      false,
 			conditionAssertion: []conditionAssertion{{infrav2exp.VirtualNodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.VirtualMachinePoolScope, okeClient *mock_containerengine.MockClient) {
-				r.Client = interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(getSecret(), ociVirtualMachinePool).Build(), interceptor.Funcs{
+				r.Client = interceptor.NewClient(fake.NewClientBuilder().WithStatusSubresource(&infrav2exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(getSecret(), ociVirtualMachinePool).Build(), interceptor.Funcs{
 					Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 						m := obj.(*infrav2exp.OCIMachinePoolMachine)
 						t.createPoolMachines = append(t.createPoolMachines, *m)
-						return nil
+						return client.Create(ctx, obj, opts...)
 					},
 				})
 				okeClient.EXPECT().GetVirtualNodePool(gomock.Any(), gomock.Eq(oke.GetVirtualNodePoolRequest{
@@ -327,7 +352,7 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 			errorExpected:      false,
 			conditionAssertion: []conditionAssertion{{infrav2exp.VirtualNodePoolReadyCondition, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(t *test, machinePoolScope *scope.VirtualMachinePoolScope, okeClient *mock_containerengine.MockClient) {
-				fakeClient := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(&infrav2exp.OCIMachinePoolMachine{
+				fakeClient := fake.NewClientBuilder().WithStatusSubresource(&infrav2exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(&infrav2exp.OCIMachinePoolMachine{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test",
 						Namespace: "test",
@@ -364,7 +389,7 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 					Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 						m := obj.(*infrav2exp.OCIMachinePoolMachine)
 						t.createPoolMachines = append(t.createPoolMachines, *m)
-						return nil
+						return client.Create(ctx, obj, opts...)
 					},
 					Delete: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 						m := obj.(*clusterv1.Machine)
@@ -505,6 +530,14 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 			name:          "virtual node pool in update state",
 			errorExpected: false,
 			testSpecificSetup: func(t *test, machinePoolScope *scope.VirtualMachinePoolScope, okeClient *mock_containerengine.MockClient) {
+				pool := machinePoolScope.OCIVirtualMachinePool
+				pool.Status.Ready = true
+				v1beta1conditions.MarkTrue(pool, infrav2exp.VirtualNodePoolReadyCondition)
+				v1beta2conditions.Set(pool, metav1.Condition{
+					Type:   string(infrav2exp.VirtualNodePoolReadyCondition),
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.ReadyReason,
+				})
 				okeClient.EXPECT().GetVirtualNodePool(gomock.Any(), gomock.Eq(oke.GetVirtualNodePoolRequest{
 					VirtualNodePoolId: common.String("test"),
 				})).
@@ -515,6 +548,12 @@ func TestNormalReconciliationFunctionForVirtualMP(t *testing.T) {
 							FreeformTags:   tags,
 						},
 					}, nil)
+			},
+			validate: func(g *WithT, _ *test) {
+				g.Expect(ociVirtualMachinePool.Status.NodepoolLifecycleState).To(Equal(string(oke.VirtualNodePoolLifecycleStateUpdating)))
+				g.Expect(ociVirtualMachinePool.Status.Ready).To(BeTrue())
+				g.Expect(v1beta1conditions.IsTrue(ociVirtualMachinePool, infrav2exp.VirtualNodePoolReadyCondition)).To(BeTrue())
+				g.Expect(v1beta2conditions.IsTrue(ociVirtualMachinePool, string(infrav2exp.VirtualNodePoolReadyCondition))).To(BeTrue())
 			},
 		},
 	}
@@ -565,10 +604,15 @@ func TestVMPDeletionFunction(t *testing.T) {
 	setup := func(t *testing.T, g *WithT) {
 		var err error
 		mockCtrl = gomock.NewController(t)
-		client := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(getSecret()).Build()
+		client := fake.NewClientBuilder().WithStatusSubresource(&infrav2exp.OCIMachinePoolMachine{}).WithScheme(testScheme()).WithObjects(getSecret()).Build()
 		okeClient = mock_containerengine.NewMockClient(mockCtrl)
 		machinePool := getMachinePool()
 		ociVirtualMachinePool = getOCIVirtualMachinePool()
+		v1beta2conditions.Set(ociVirtualMachinePool, metav1.Condition{
+			Type:   string(infrav2exp.VirtualNodePoolReadyCondition),
+			Status: metav1.ConditionTrue,
+			Reason: clusterv1.ReadyReason,
+		})
 		ociCluster := getOCIManagedClusterWithOwner()
 		ociManagedControlPlane := infrastructurev1beta2.OCIManagedControlPlane{
 			Spec: infrastructurev1beta2.OCIManagedControlPlaneSpec{
@@ -607,6 +651,7 @@ func TestVMPDeletionFunction(t *testing.T) {
 		conditionAssertion      []conditionAssertion
 		testSpecificSetup       func(machinePoolScope *scope.VirtualMachinePoolScope, okeClient *mock_containerengine.MockClient)
 		expectedFailureMessages []string
+		expectNotFound          bool
 	}{
 		{
 			name:               "virtual node pool to be deleted",
@@ -631,6 +676,7 @@ func TestVMPDeletionFunction(t *testing.T) {
 		},
 		{
 			name:               "virtual node pool not found",
+			expectNotFound:     true,
 			errorExpected:      false,
 			conditionAssertion: []conditionAssertion{{infrav2exp.VirtualNodePoolNotFoundReason, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(machinePoolScope *scope.VirtualMachinePoolScope, okeClient *mock_containerengine.MockClient) {
@@ -642,6 +688,7 @@ func TestVMPDeletionFunction(t *testing.T) {
 		},
 		{
 			name:               "virtual node pool",
+			expectNotFound:     true,
 			errorExpected:      false,
 			conditionAssertion: []conditionAssertion{{infrav2exp.VirtualNodePoolNotFoundReason, corev1.ConditionTrue, "", ""}},
 			testSpecificSetup: func(machinePoolScope *scope.VirtualMachinePoolScope, okeClient *mock_containerengine.MockClient) {
@@ -695,6 +742,13 @@ func TestVMPDeletionFunction(t *testing.T) {
 			tc.testSpecificSetup(ms, okeClient)
 			ctx := context.Background()
 			_, err := r.reconcileDelete(ctx, ms)
+			if tc.expectNotFound {
+				condition := v1beta2conditions.Get(ociVirtualMachinePool, string(infrav2exp.VirtualNodePoolReadyCondition))
+				g.Expect(condition).NotTo(BeNil())
+				g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(condition.Reason).To(Equal(infrav2exp.VirtualNodePoolNotFoundReason))
+				g.Expect(v1beta2conditions.Get(ociVirtualMachinePool, infrav2exp.VirtualNodePoolNotFoundReason)).To(BeNil())
+			}
 			if len(tc.conditionAssertion) > 0 {
 				expectVMPConditions(g, ociVirtualMachinePool, tc.conditionAssertion)
 			}

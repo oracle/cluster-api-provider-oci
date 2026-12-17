@@ -44,8 +44,10 @@ func (dst *OCIMachine) ConvertFrom(srcRaw conversion.Hub) error {
 	if err := Convert_v1beta2_OCIMachine_To_v1beta1_OCIMachine(src, dst, nil); err != nil {
 		return err
 	}
-	// Preserve Hub data on down-conversion except for metadata.
-	return utilconversion.MarshalData(src, dst)
+	// The spoke already carries the bridge conditions in status.
+	snapshot := *src
+	snapshot.Status.V1Beta2 = nil
+	return utilconversion.MarshalData(&snapshot, dst)
 }
 
 // ConvertTo converts the v1beta1 OCIMachineList receiver to a v1beta2 OCIMachineList.

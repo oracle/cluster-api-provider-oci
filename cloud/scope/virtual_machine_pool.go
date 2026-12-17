@@ -109,7 +109,9 @@ func NewVirtualMachinePoolScope(params VirtualMachinePoolScopeParams) (*VirtualM
 
 // PatchObject persists the cluster configuration and status.
 func (m *VirtualMachinePoolScope) PatchObject(ctx context.Context) error {
-	return m.patchHelper.Patch(ctx, m.OCIVirtualMachinePool)
+	return m.patchHelper.Patch(ctx, m.OCIVirtualMachinePool, v1beta1patch.WithOwnedV1Beta2Conditions{
+		Conditions: []string{clusterv1.ReadyCondition, clusterv1.DeletingCondition, string(infrav2exp.VirtualNodePoolReadyCondition)},
+	})
 }
 
 // Close closes the current scope persisting the cluster configuration and status.
