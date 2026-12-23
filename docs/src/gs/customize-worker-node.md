@@ -1,27 +1,4 @@
 # Customizing worker nodes
-## Configure accelerated paravirtualized networking
-
-Set `launchOptions.networkType` to `ACCELERATEDPV` to use accelerated
-paravirtualized networking. The shape and image must support this network type.
-See [OCI launch options][launch_options] for compatibility details.
-
-For an `OCIMachine`, set `spec.launchOptions.networkType`. For an
-`OCIMachineTemplate`, set the field in the template as shown below.
-
-```yaml
-kind: OCIMachineTemplate
-apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
-spec:
-  template:
-    spec:
-      launchOptions:
-        networkType: ACCELERATEDPV
-```
-
-If you omit the field, OCI uses the applicable default. CAPOCI sends launch
-options when it creates an instance. Changing the field does not update an
-existing instance.
-
 ## Configure user managed boot volume encryption
 Use the following configuration in `OCIMachineTemplate` to use a [customer
 managed boot volume encryption key][customer_managed_keys].
@@ -138,4 +115,3 @@ spec:
 [github_capoci_types]: https://github.com/oracle/cluster-api-provider-oci/blob/main/api/v1beta1/types.go
 [capacity_reservations]: https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/reserve-capacity.htm
 [burstable_instances]: https://docs.oracle.com/en-us/iaas/Content/Compute/References/burstable-instances.htm
-[launch_options]: https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/edit-launch-options.htm
