@@ -1483,6 +1483,25 @@ func TestInstanceReconciliation(t *testing.T) {
 			},
 		},
 		{
+			name:          "launch options - accelerated paravirtualized networking",
+			errorExpected: false,
+			testSpecificSetup: func(machineScope *MachineScope, computeClient *mock_compute.MockComputeClient) {
+				setupAllParams(ms)
+				ms.OCIMachine.Spec.LaunchOptions = &infrastructurev1beta2.LaunchOptions{
+					NetworkType: infrastructurev1beta2.LaunchOptionsNetworkTypeAcceleratedPV,
+				}
+				computeClient.EXPECT().ListInstances(gomock.Any(), gomock.Eq(core.ListInstancesRequest{
+					DisplayName:   common.String("name"),
+					CompartmentId: common.String("test"),
+				})).Return(core.ListInstancesResponse{}, nil)
+				computeClient.EXPECT().LaunchInstance(gomock.Any(), Eq(func(request interface{}) error {
+					return launchOptionsMatcher(request, &core.LaunchOptions{
+						NetworkType: core.LaunchOptionsNetworkTypeAcceleratedpv,
+					})
+				})).Return(core.LaunchInstanceResponse{}, nil)
+			},
+		},
+		{
 			name:          "launch options - without IsConsistentVolumeNamingEnabled",
 			errorExpected: false,
 			testSpecificSetup: func(machineScope *MachineScope, computeClient *mock_compute.MockComputeClient) {

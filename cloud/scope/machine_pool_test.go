@@ -1620,8 +1620,11 @@ func TestGetLaunchInstanceDetailsCopiesMetadataAndPropagatesSupportedFields(t *t
 
 	metadata := map[string]string{"ssh_authorized_keys": "ssh-rsa test"}
 	spec := infrav2exp.InstanceConfiguration{
-		Shape:                          common.String("test-shape"),
-		Metadata:                       metadata,
+		Shape:    common.String("test-shape"),
+		Metadata: metadata,
+		LaunchOptions: &infrastructurev1beta2.LaunchOptions{
+			NetworkType: infrastructurev1beta2.LaunchOptionsNetworkTypeAcceleratedPV,
+		},
 		IsPvEncryptionInTransitEnabled: common.Bool(true),
 		InstanceSourceViaImageDetails: &infrav2exp.InstanceSourceViaImageConfig{
 			ImageId:             common.String("image-id"),
@@ -1646,6 +1649,7 @@ func TestGetLaunchInstanceDetailsCopiesMetadataAndPropagatesSupportedFields(t *t
 	g.Expect(metadata).To(Equal(map[string]string{"ssh_authorized_keys": "ssh-rsa test"}))
 	g.Expect(launchDetails.Metadata).To(HaveKey("user_data"))
 	g.Expect(launchDetails.Metadata["ssh_authorized_keys"]).To(Equal("ssh-rsa test"))
+	g.Expect(launchDetails.LaunchOptions.NetworkType).To(Equal(core.InstanceConfigurationLaunchOptionsNetworkTypeAcceleratedpv))
 	g.Expect(*launchDetails.IsPvEncryptionInTransitEnabled).To(BeTrue())
 	g.Expect(*launchDetails.CreateVnicDetails.SubnetId).To(Equal("explicit-subnet-id"))
 	g.Expect(launchDetails.CreateVnicDetails.NsgIds).To(Equal([]string{"explicit-nsg-id"}))

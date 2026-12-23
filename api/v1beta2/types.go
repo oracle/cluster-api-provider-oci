@@ -122,6 +122,7 @@ type LaunchOptionsNetworkTypeEnum string
 
 // Set of constants representing the allowable values for LaunchOptionsNetworkTypeEnum
 const (
+	LaunchOptionsNetworkTypeAcceleratedPV   LaunchOptionsNetworkTypeEnum = "ACCELERATEDPV"
 	LaunchOptionsNetworkTypeE1000           LaunchOptionsNetworkTypeEnum = "E1000"
 	LaunchOptionsNetworkTypeVfio            LaunchOptionsNetworkTypeEnum = "VFIO"
 	LaunchOptionsNetworkTypeParavirtualized LaunchOptionsNetworkTypeEnum = "PARAVIRTUALIZED"
@@ -161,6 +162,7 @@ type LaunchOptions struct {
 	Firmware LaunchOptionsFirmwareEnum `json:"firmware,omitempty"`
 
 	// NetworkType defines the emulation type for the physical network interface card (NIC).
+	// * `ACCELERATEDPV` - Accelerated paravirtualized networking. The shape and image must support it.
 	// * `E1000` - Emulated Gigabit ethernet controller. Compatible with Linux e1000 network driver.
 	// * `VFIO` - Direct attached Virtual Function network controller. This is the networking type
 	// when you launch an instance using hardware-assisted (SR-IOV) networking.
